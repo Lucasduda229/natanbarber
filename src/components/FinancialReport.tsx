@@ -16,6 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import pixIcon from "@/assets/pix-icon.png";
+import { getAppointmentClientInfo } from "@/lib/clientInfo";
 
 interface AppointmentService {
   name: string;
@@ -292,7 +293,7 @@ const FinancialReport = ({
         const value = isSubscription ? 0 : getAdjustedValue(a.id, getServicesTotal(a.services, a.notes, undefined, a.appointment_time, a.appointment_date));
         const paymentLabel = a.payment_status === 'paid_pix' ? 'PIX' : a.payment_status === 'paid_cash' ? 'Dinheiro' : a.payment_status === 'paid_card' ? 'Cartão' : 'Pago';
         doc.text(format(parseISO(a.appointment_date), "dd/MM/yy"), 20, yPos);
-        doc.text((a.profiles?.full_name || 'N/A').substring(0, 20), 45, yPos);
+        doc.text(getAppointmentClientInfo(a).name.substring(0, 20), 45, yPos);
         doc.text(getServicesNames(a.services).substring(0, 25), 95, yPos);
         doc.text(`R$ ${value.toFixed(2)}`, 145, yPos);
         doc.text(paymentLabel, 170, yPos);
@@ -339,7 +340,7 @@ const FinancialReport = ({
           return [
             format(parseISO(a.appointment_date), "dd/MM/yyyy"),
             a.appointment_time.slice(0, 5),
-            a.profiles?.full_name || 'N/A',
+            getAppointmentClientInfo(a).name,
             getServicesNames(a.services),
             `R$ ${originalValue.toFixed(2)}`,
             `R$ ${adjustedValue.toFixed(2)}`,
@@ -718,7 +719,7 @@ const FinancialReport = ({
 
                     {/* Info */}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium truncate">{appointment.profiles?.full_name || 'Cliente'}</p>
+                      <p className="text-sm font-medium truncate">{getAppointmentClientInfo(appointment).name}</p>
                       <p className="text-[11px] text-muted-foreground truncate">
                         {format(parseISO(appointment.appointment_date), "dd/MM")} • {getServicesNames(appointment.services)}
                       </p>

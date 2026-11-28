@@ -47,6 +47,7 @@ import {
 } from "@/components/ui/table";
 import { CustomerHistory } from "@/components/CustomerHistory";
 import AnimatedBackground from "@/components/AnimatedBackground";
+import { getAppointmentClientInfo } from "@/lib/clientInfo";
 
 interface AppointmentWithDetails {
   id: string;
@@ -222,8 +223,9 @@ const AppointmentHistory = () => {
       // Search filter
       if (searchTerm) {
         const search = searchTerm.toLowerCase();
-        const matchesName = appointment.profile?.full_name?.toLowerCase().includes(search);
-        const matchesPhone = appointment.profile?.phone?.includes(search);
+        const clientInfo = getAppointmentClientInfo(appointment);
+        const matchesName = clientInfo.name.toLowerCase().includes(search);
+        const matchesPhone = clientInfo.phone.toLowerCase().includes(search);
         const matchesService = appointment.service?.name.toLowerCase().includes(search);
         if (!matchesName && !matchesPhone && !matchesService) return false;
       }
@@ -269,16 +271,19 @@ const AppointmentHistory = () => {
 
   const exportToCSV = () => {
     const headers = ["Data", "Hora", "Cliente", "Telefone", "Serviço", "Status", "Pagamento", "Total"];
-    const rows = filteredAppointments.map(a => [
-      format(parseISO(a.appointment_date), "dd/MM/yyyy"),
-      a.appointment_time.slice(0, 5),
-      a.profile?.full_name || "N/A",
-      a.profile?.phone || "N/A",
-      a.service?.name || "N/A",
-      statusLabels[a.status] || a.status,
-      paymentStatusLabels[a.payment_status] || a.payment_status,
-      `R$ ${calculateTotal(a).toFixed(2)}`
-    ]);
+    const rows = filteredAppointments.map(a => {
+      const clientInfo = getAppointmentClientInfo(a);
+      return [
+        format(parseISO(a.appointment_date), "dd/MM/yyyy"),
+        a.appointment_time.slice(0, 5),
+        clientInfo.name,
+        clientInfo.phone,
+        a.service?.name || "N/A",
+        statusLabels[a.status] || a.status,
+        paymentStatusLabels[a.payment_status] || a.payment_status,
+        `R$ ${calculateTotal(a).toFixed(2)}`
+      ];
+    });
 
     const csvContent = [headers, ...rows].map(row => row.join(",")).join("\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -533,10 +538,10 @@ const AppointmentHistory = () => {
                           <TableCell>
                             <div>
                               <p className="font-medium">
-                                {appointment.profile?.full_name || "Cliente"}
+                                {getAppointmentClientInfo(appointment).name}
                               </p>
                               <p className="text-xs text-muted-foreground">
-                                {appointment.profile?.phone || "Sem telefone"}
+                                {getAppointmentClientInfo(appointment).phone}
                               </p>
                             </div>
                           </TableCell>
@@ -614,7 +619,7 @@ const AppointmentHistory = () => {
                         <div>
                           <p className="text-sm font-medium flex items-center gap-1.5">
                             <User className="h-3 w-3 text-muted-foreground" />
-                            {appointment.profile?.full_name || "Cliente"}
+                            {getAppointmentClientInfo(appointment).name}
                           </p>
                           <p className="text-xs text-muted-foreground flex items-center gap-1.5">
                             <Scissors className="h-3 w-3" />

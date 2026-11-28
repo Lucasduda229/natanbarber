@@ -163,6 +163,8 @@ export const AIAssistantPanel = () => {
     setClientQuery('');
     setGuestName('');
     setGuestPhone('');
+    setClientResults([]);
+    setShowDropdown(false);
   };
 
   /* ---------------------------------------------------------------- */
@@ -343,8 +345,13 @@ export const AIAssistantPanel = () => {
                   placeholder="Buscar por nome ou telefone..."
                   value={clientQuery}
                   onChange={e => {
-                    setClientQuery(e.target.value);
-                    if (selectedClient) setSelectedClient(null);
+                    const value = e.target.value;
+                    setClientQuery(value);
+                    if (selectedClient) {
+                      setSelectedClient(null);
+                      setGuestName('');
+                      setGuestPhone('');
+                    }
                   }}
                   onFocus={() => clientResults.length > 0 && setShowDropdown(true)}
                   className="w-full h-11 rounded-xl border border-border/60 bg-background/60 pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:border-primary/60 focus:ring-1 focus:ring-primary/30 transition-all"
@@ -392,6 +399,11 @@ export const AIAssistantPanel = () => {
                   </div>
                 )}
               </div>
+              {selectedClient && (
+                <p className="text-[11px] text-primary/90 pl-0.5">
+                  Selecionado: <strong>{selectedClient.full_name || 'Sem nome'}</strong>. Para outro familiar com o mesmo WhatsApp, altere o campo &ldquo;Nome do Cliente&rdquo; abaixo.
+                </p>
+              )}
             </div>
 
             {/* Guest fallback */}

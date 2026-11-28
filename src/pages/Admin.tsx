@@ -47,6 +47,11 @@ import ReferralsTab from "@/components/admin/ReferralsTab";
 import ReferralRedemptionsManager from "@/components/admin/ReferralRedemptionsManager";
 import { StoreManager } from "@/components/admin/StoreManager";
 import { useExtraFee, isExtraFeeApplicable, ExtraFeeConfig } from "@/hooks/useExtraFee";
+import {
+  getAppointmentClientInfo,
+  isDifferentManualGuest,
+  replaceClientNameInNotes,
+} from "@/lib/clientInfo";
 
 interface AppointmentService {
   name: string;
@@ -134,32 +139,9 @@ const statusLabels: Record<string, string> = {
   no_show: "Falta",
 };
 
-// Helper function to extract client name and phone from manual, site order, or AI-generated notes
-const extractClientInfoFromNotes = (notes: string | null): { name: string | null; phone: string | null } => {
-  if (!notes) return { name: null, phone: null };
-
-  // Pattern 1: "Cliente: Nome do Cliente | Tel: 123456789 | observações"
-  const legacyClientMatch = notes.match(/^Cliente:\s*([^|\n]+)/i);
-  // Pattern 2: "Agendamento Manual - Nome - Tel: 123456789" or "Pedido via Site - Nome - Tel: 123456789"
-  const structuredMatch = notes.match(
-    /^(?:Agendamento Manual|Pedido via Site)\s*-\s*([^\n]+?)(?:\s+-\s+Tel:\s*([^\n|]+))?(?:\n|$)/i
-  );
-  const phoneMatch = notes.match(/Tel:\s*([^|\n]+)/i);
-
-  return {
-    name: (legacyClientMatch?.[1] || structuredMatch?.[1])?.trim() || null,
-    phone: (structuredMatch?.[2] || phoneMatch?.[1])?.trim() || null,
-  };
-};
-
-// Helper function to get client display info - prioritizes AI notes over profile
+// Helper function to get client display info - prioritizes per-appointment notes over shared profile
 const getClientDisplayInfo = (appointment: Appointment): { name: string; phone: string } => {
-  const notesInfo = extractClientInfoFromNotes(appointment.notes);
-  
-  return {
-    name: notesInfo.name || appointment.profiles?.full_name || "Cliente",
-    phone: notesInfo.phone || appointment.profiles?.phone || "Sem telefone"
-  };
+  return getAppointmentClientInfo(appointment);
 };
 
 // Helper functions for services array
@@ -346,6 +328,9 @@ const Admin = () => {
   const [completionDialogOpen, setCompletionDialogOpen] = useState(false);
   const [completionAppointmentId, setCompletionAppointmentId] = useState<string | null>(null);
   const [selectedCompletedAppointment, setSelectedCompletedAppointment] = useState<Appointment | null>(null);
+  const [renamingAppointment, setRenamingAppointment] = useState<Appointment | null>(null);
+  const [renameClientName, setRenameClientName] = useState<string>("");
+  const [savingClientName, setSavingClientName] = useState(false);
   const [activeTab, setActiveTab] = useState<string>(() => {
     return localStorage.getItem("adminActiveTab") || "appointments";
   });
@@ -392,6 +377,17 @@ const Admin = () => {
     return activeSubscriptions.find(s => s.user_id === userId && s.is_active) || null;
   };
 
+  // Avoid applying a subscriber's plan to a different person booked manually with the same phone
+  const getEffectiveSubscription = (appointment: Appointment): ActiveSubscription | null => {
+    if (
+      appointment.payment_method !== "subscription" &&
+      isDifferentManualGuest(appointment.notes, appointment.profiles?.full_name)
+    ) {
+      return null;
+    }
+    return getUserSubscription(appointment.user_id);
+  };
+
   // Check if subscription has remaining cuts
   const hasRemainingCuts = (subscription: ActiveSubscription | null): boolean => {
     if (!subscription) return false;
@@ -401,7 +397,7 @@ const Admin = () => {
   // Builds the WhatsApp confirmation message with itemized service/fee breakdown and conditional 19h+ notice
   const getAppointmentConfirmationMessage = (appointment: Appointment): string => {
     const clientInfo = getClientDisplayInfo(appointment);
-    const subscription = getUserSubscription(appointment.user_id);
+    const subscription = getEffectiveSubscription(appointment);
     const isCoveredBySubscription =
       appointment.payment_method === "subscription" ||
       (subscription !== null && hasRemainingCuts(subscription));
@@ -1299,6 +1295,42 @@ const Admin = () => {
     fetchData();
   };
 
+  const handleSaveClientName = async () => {
+    if (!renamingAppointment) return;
+    const trimmed = renameClientName.trim();
+    if (!trimmed) {
+      toast.error("Informe o nome do cliente");
+      return;
+    }
+
+    setSavingClientName(true);
+    try {
+      const clientInfo = getClientDisplayInfo(renamingAppointment);
+      const updatedNotes = replaceClientNameInNotes(
+        renamingAppointment.notes,
+        trimmed,
+        clientInfo.phone
+      );
+
+      const { error } = await supabase
+        .from("appointments")
+        .update({ notes: updatedNotes })
+        .eq("id", renamingAppointment.id);
+
+      if (error) throw error;
+
+      toast.success("Nome do agendamento atualizado!");
+      setRenamingAppointment(null);
+      setRenameClientName("");
+      fetchData(true, true);
+    } catch (err) {
+      console.error("Error updating appointment client name:", err);
+      toast.error("Erro ao atualizar nome do cliente");
+    } finally {
+      setSavingClientName(false);
+    }
+  };
+
   const syncAppointmentCatalogPrice = async (sync: PendingCatalogSync) => {
     try {
       const updates: PromiseLike<unknown>[] = [];
@@ -2059,8 +2091,20 @@ const Admin = () => {
                           <h3 className="font-semibold text-foreground flex items-center gap-2 text-sm sm:text-base flex-wrap">
                             <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-yellow-500 flex-shrink-0" />
                             <span className="truncate">{getClientDisplayInfo(appointment).name}</span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-5 w-5 sm:h-6 sm:w-6 p-0 text-muted-foreground hover:text-primary flex-shrink-0"
+                              onClick={() => {
+                                setRenamingAppointment(appointment);
+                                setRenameClientName(getClientDisplayInfo(appointment).name);
+                              }}
+                              title="Editar nome do cliente neste agendamento"
+                            >
+                              <Pencil className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                            </Button>
                             {(() => {
-                              const subscription = getUserSubscription(appointment.user_id);
+                              const subscription = getEffectiveSubscription(appointment);
                               if (subscription) {
                                 const hasCredits = hasRemainingCuts(subscription);
                                 return (
@@ -2122,7 +2166,7 @@ const Admin = () => {
                               );
                             })()}
                             {(() => {
-                              const subscription = getUserSubscription(appointment.user_id);
+                              const subscription = getEffectiveSubscription(appointment);
                               const hasCredits = hasRemainingCuts(subscription);
                               if (subscription && hasCredits) {
                                 return (
@@ -2437,13 +2481,25 @@ const Admin = () => {
                                 variant="ghost"
                                 size="sm"
                                 className="h-5 w-5 sm:h-6 sm:w-6 p-0 text-muted-foreground hover:text-primary flex-shrink-0"
+                                onClick={() => {
+                                  setRenamingAppointment(appointment);
+                                  setRenameClientName(getClientDisplayInfo(appointment).name);
+                                }}
+                                title="Editar nome do cliente neste agendamento"
+                              >
+                                <Pencil className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-5 w-5 sm:h-6 sm:w-6 p-0 text-muted-foreground hover:text-primary flex-shrink-0"
                                 onClick={() => setSelectedCustomerId(appointment.user_id)}
                                 title="Ver histórico do cliente"
                               >
                                 <History className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                               </Button>
                               {(() => {
-                                const subscription = getUserSubscription(appointment.user_id);
+                                const subscription = getEffectiveSubscription(appointment);
                                 if (subscription) {
                                   const hasCredits = hasRemainingCuts(subscription);
                                   return (
@@ -2513,7 +2569,7 @@ const Admin = () => {
                                     </span>
                                   );
                                 }
-                                const subscription = getUserSubscription(appointment.user_id);
+                                const subscription = getEffectiveSubscription(appointment);
                                 const hasCredits = hasRemainingCuts(subscription);
                                 if (subscription && hasCredits) {
                                   return (
@@ -2552,7 +2608,7 @@ const Admin = () => {
                           if (appointment.payment_method === 'subscription') {
                             return <span className="font-bold text-green-500 text-sm sm:text-base">Incluso</span>;
                           }
-                          const sub = getUserSubscription(appointment.user_id);
+                          const sub = getEffectiveSubscription(appointment);
                           const credits = hasRemainingCuts(sub);
                           if (sub && credits) {
                             return <span className="font-bold text-green-500 text-sm sm:text-base">Incluso</span>;
@@ -3301,6 +3357,55 @@ const Admin = () => {
               </div>
             );
           })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog para editar nome do cliente em agendamento */}
+      <Dialog
+        open={!!renamingAppointment}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRenamingAppointment(null);
+            setRenameClientName("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md bg-card border-primary/20">
+          <DialogHeader>
+            <DialogTitle>Editar nome do cliente</DialogTitle>
+            <DialogDescription>
+              Altera o nome exibido apenas neste agendamento, sem sobrescrever o cadastro de outros familiares.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <Input
+              value={renameClientName}
+              onChange={(e) => setRenameClientName(e.target.value)}
+              placeholder="Nome completo do cliente"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleSaveClientName();
+                }
+              }}
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setRenamingAppointment(null);
+                  setRenameClientName("");
+                }}
+                disabled={savingClientName}
+              >
+                Cancelar
+              </Button>
+              <Button onClick={handleSaveClientName} disabled={savingClientName}>
+                {savingClientName ? "Salvando..." : "Salvar"}
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

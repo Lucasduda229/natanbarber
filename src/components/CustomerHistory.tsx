@@ -11,6 +11,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { extractClientInfoFromNotes } from "@/lib/clientInfo";
 
 interface CustomerProfile {
   user_id: string;
@@ -25,6 +26,7 @@ interface CustomerAppointment {
   appointment_date: string;
   appointment_time: string;
   status: string;
+  notes?: string | null;
   services: {
     name: string;
     price: number;
@@ -335,6 +337,17 @@ export function CustomerHistory({ userId, isOpen, onClose }: CustomerHistoryProp
                           <div className="font-medium text-sm break-words">
                             {appointment.combined_name || appointment.services?.name || "Serviço"}
                           </div>
+                          {(() => {
+                            const notesName = extractClientInfoFromNotes(appointment.notes).name;
+                            if (notesName && notesName.toLowerCase() !== (profile?.full_name || "").trim().toLowerCase()) {
+                              return (
+                                <div className="text-[11px] text-primary/90">
+                                  Para: {notesName}
+                                </div>
+                              );
+                            }
+                            return null;
+                          })()}
                           <div className="text-xs text-muted-foreground">
                             {format(parseISO(appointment.appointment_date), "dd/MM/yyyy", { locale: ptBR })} às {appointment.appointment_time.slice(0, 5)}
                           </div>
