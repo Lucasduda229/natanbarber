@@ -165,10 +165,10 @@ const VIPPackagesManager = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // Fetch all in parallel
+      // Fetch all in parallel (fetch all packages so legacy/inactive package_id or name still resolves, filtering active for selectors)
       const [subsResult, packagesResult, profilesResult, itemsResult, benefitsResult, appointmentsResult, appointmentServicesResult, ordersResult] = await Promise.all([
         supabase.from("subscription_progress").select("*").order("is_active", { ascending: false }),
-        supabase.from("packages").select("*").eq("active", true).order("name"),
+        supabase.from("packages").select("*").order("name"),
         supabase.from("profiles").select("user_id, full_name, phone"),
         supabase.from("package_items").select("*"),
         supabase.from("package_benefits").select("*, services(name)"),
@@ -190,7 +190,8 @@ const VIPPackagesManager = () => {
       if (appointmentsResult.error) throw appointmentsResult.error;
       if (appointmentServicesResult.error) throw appointmentServicesResult.error;
 
-      setPackages(packagesResult.data || []);
+      const allPackages = packagesResult.data || [];
+      setPackages(allPackages.filter(p => p.active));
       setProfiles(profilesResult.data || []);
       setPackageItems(itemsResult.data || []);
       
@@ -224,37 +225,30 @@ const VIPPackagesManager = () => {
       setAllAppointments(completedAppointments);
       const appointmentServices = appointmentServicesResult.data || [];
 
+      const healUpdates: PromiseLike<unknown>[] = [];
+
       // Map only real subscribers with a linked package, whether active or inactive
-      const subscribersWithData = (subsResult.data || []).filter(sub => sub.package_id != null).map(sub => {
+      const subscribersWithData = (subsResult.data || []).filter(sub => sub.package_id != null || Boolean(sub.package_name)).map(sub => {
         const profile = profilesResult.data?.find(p => p.user_id === sub.user_id);
-        let pkg = packagesResult.data?.find(p => p.id === sub.package_id);
+        let pkg = sub.package_id ? allPackages.find(p => p.id === sub.package_id) : undefined;
 
-        // AUTO FIX when subscription_progress.package_id and package_name diverged
-        // (e.g. client shows "Pacote Ouro 2" while package_id pointed to "Pacote Bronze 1").
+        // AUTO FIX when subscription_progress.package_id and package_name diverged:
+        // Client profile (Booking.tsx) uses package_name when it differs from package_id,
+        // so Admin always aligns package_id, package price, limits and services to match package_name.
         const pendingHealFields: Record<string, unknown> = {};
-        if (sub.package_name && pkg && sub.package_name.trim().toLowerCase() !== pkg.name.trim().toLowerCase()) {
-          const pkgByName = packagesResult.data?.find(
-            p => p.name.trim().toLowerCase() === sub.package_name!.trim().toLowerCase()
-          );
-          const latestConfirmedOrder = (ordersResult.data || []).find(
-            o =>
-              o.user_id === sub.user_id &&
-              o.payment_method !== "admin" &&
-              ((o as { payment_status?: string }).payment_status || 'confirmed') === 'confirmed'
-          );
-          const orderExplicitlyBoughtCurrentId = Boolean(
-            latestConfirmedOrder &&
-            latestConfirmedOrder.package_id === pkg.id &&
-            latestConfirmedOrder.package_name?.trim().toLowerCase() === pkg.name.trim().toLowerCase()
-          );
+        if (sub.package_name && (!pkg || sub.package_name.trim().toLowerCase() !== pkg.name.trim().toLowerCase())) {
+          const normalizedTarget = sub.package_name.trim().toLowerCase();
+          const pkgByName =
+            allPackages.find(p => p.active && p.name.trim().toLowerCase() === normalizedTarget) ||
+            allPackages.find(p => p.name.trim().toLowerCase() === normalizedTarget);
 
-          if (pkgByName && !orderExplicitlyBoughtCurrentId) {
+          if (pkgByName) {
             pkg = pkgByName;
             sub.package_id = pkgByName.id;
             sub.package_name = pkgByName.name;
             pendingHealFields.package_id = pkgByName.id;
             pendingHealFields.package_name = pkgByName.name;
-          } else {
+          } else if (pkg) {
             sub.package_name = pkg.name;
             pendingHealFields.package_name = pkg.name;
           }
@@ -277,13 +271,15 @@ const VIPPackagesManager = () => {
           });
         }
         if (Object.keys(autoFixUpdate).length > 0) {
-          supabase
-            .from('subscription_progress')
-            .update(autoFixUpdate)
-            .eq('id', sub.id)
-            .then(({ error }) => {
-              if (error) console.error("Error auto-healing subscription:", error);
-            });
+          healUpdates.push(
+            supabase
+              .from('subscription_progress')
+              .update(autoFixUpdate)
+              .eq('id', sub.id)
+              .then(({ error }) => {
+                if (error) console.error("Error auto-healing subscription:", error);
+              })
+          );
         }
         
         // Get completed/confirmed appointments for this subscriber AFTER last reset
@@ -349,6 +345,10 @@ const VIPPackagesManager = () => {
           benefits
         };
       });
+
+      if (healUpdates.length > 0) {
+        await Promise.all(healUpdates);
+      }
 
       setSubscribers(subscribersWithData);
     } catch (error) {

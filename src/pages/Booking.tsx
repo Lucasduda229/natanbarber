@@ -488,8 +488,7 @@ const Booking = () => {
       }
       if (
         subscription.package_name &&
-        pkgDetails?.name &&
-        subscription.package_name.trim().toLowerCase() !== pkgDetails.name.trim().toLowerCase()
+        (!pkgDetails?.name || subscription.package_name.trim().toLowerCase() !== pkgDetails.name.trim().toLowerCase())
       ) {
         const pkgByName = await findActivePackageByName(subscription.package_name);
         if (pkgByName) {
