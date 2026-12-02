@@ -456,7 +456,7 @@ const Booking = () => {
     const findActivePackageByName = async (name: string) => {
       const { data } = await supabase
         .from("packages")
-        .select("id, name, price, weekly_credits")
+        .select("id, name, price, weekly_credits, duration_days")
         .eq("active", true)
         .ilike("name", name.trim())
         .maybeSingle();
@@ -470,18 +470,15 @@ const Booking = () => {
       const startDate = (hasStarted && subscription.subscription_start_date) 
         ? parseISO(subscription.subscription_start_date) 
         : new Date();
-      
-      // Subscription is valid for 30 days from start date (can be adjusted per package)
-      const endDate = addDays(startDate, 30);
 
       // Resolve authoritative package metadata from `packages`; if a legacy row has
       // mismatched package_name vs package_id, honor the matching active package by name.
       let resolvedPackageId = subscription.package_id;
-      let pkgDetails: { id?: string; name?: string | null; price?: number | null; weekly_credits?: number | null } | null = null;
+      let pkgDetails: { id?: string; name?: string | null; price?: number | null; weekly_credits?: number | null; duration_days?: number | null } | null = null;
       if (subscription.package_id) {
         const { data: pkgData } = await supabase
           .from("packages")
-          .select("id, name, price, weekly_credits")
+          .select("id, name, price, weekly_credits, duration_days")
           .eq("id", subscription.package_id)
           .maybeSingle();
         pkgDetails = pkgData;
@@ -497,6 +494,8 @@ const Booking = () => {
         }
       }
       const authoritativePackageName = pkgDetails?.name || subscription.package_name || "Assinatura";
+      const durationDays = pkgDetails?.duration_days && pkgDetails.duration_days > 0 ? pkgDetails.duration_days : 30;
+      const endDate = addDays(startDate, durationDays);
       
       // CHECK: If subscription period has expired AND it has started, treat as no active subscription
       const now = new Date();
@@ -525,6 +524,52 @@ const Booking = () => {
         cutsUsed = 0;
       }
 
+      // Fetch package items AND benefits for this subscription's package before finalizing monthly_cuts_limit
+      const allItems: PackageItem[] = [];
+      if (resolvedPackageId) {
+        const [{ data: packageItems }, { data: packageBenefits }] = await Promise.all([
+          supabase
+            .from("package_items")
+            .select("id, service_name, service_id, quantity")
+            .eq("package_id", resolvedPackageId),
+          supabase
+            .from("package_benefits")
+            .select(`
+              id,
+              service_id,
+              quantity,
+              services (name)
+            `)
+            .eq("package_id", resolvedPackageId),
+        ]);
+
+        if (packageItems) {
+          packageItems.forEach(item => {
+            if (!allItems.some(i => i.service_id === item.service_id)) {
+              allItems.push(item);
+            }
+          });
+        }
+
+        if (packageBenefits) {
+          packageBenefits.forEach(benefit => {
+            const serviceName = (benefit.services as any)?.name || 'Serviço';
+            if (!allItems.some(i => i.service_id === benefit.service_id)) {
+              allItems.push({
+                id: benefit.id,
+                service_name: serviceName,
+                service_id: benefit.service_id,
+                quantity: benefit.quantity || 1
+              });
+            }
+          });
+        }
+      }
+      setSubscriptionPackageItems(allItems);
+
+      const itemsMaxLimit = allItems.length > 0 ? Math.max(...allItems.map(i => i.quantity || 0)) : 0;
+      const effectiveMonthlyLimit = itemsMaxLimit > 0 ? itemsMaxLimit : (subscription.monthly_cuts_limit || 4);
+
       // Limite de agendamentos por semana: primeiro verifica ajuste individual na assinatura,
       // depois o campo weekly_credits do pacote; se não configurado, mantém 1 agendamento por semana.
       const customWeeklyLimit = (subscription as { weekly_credits_limit?: number | null }).weekly_credits_limit;
@@ -539,67 +584,16 @@ const Booking = () => {
         id: subscription.id,
         package_id: resolvedPackageId,
         package_name: authoritativePackageName,
-        monthly_cuts_limit: subscription.monthly_cuts_limit,
+        monthly_cuts_limit: effectiveMonthlyLimit,
         cuts_used_this_month: cutsUsed,
         // IMPORTANT: 0 é um valor válido (sem créditos). Use ?? para não mascarar 0.
-        weekly_credits_available: subscription.weekly_credits_available ?? Math.ceil(subscription.monthly_cuts_limit / 4),
+        weekly_credits_available: subscription.weekly_credits_available ?? Math.ceil(effectiveMonthlyLimit / 4),
         weekly_booking_limit: weeklyBookingLimit,
         subscription_start_date: startDate,
         subscription_end_date: endDate,
         usage_reset_date: subscription.usage_reset_date,
         has_started: hasStarted,
       });
-
-      // Fetch package items AND benefits for this subscription's package
-      if (resolvedPackageId) {
-        // Fetch package_items
-        const { data: packageItems } = await supabase
-          .from("package_items")
-          .select("id, service_name, service_id, quantity")
-          .eq("package_id", resolvedPackageId);
-
-        // Fetch package_benefits (extras like Sobrancelha)
-        const { data: packageBenefits } = await supabase
-          .from("package_benefits")
-          .select(`
-            id,
-            service_id,
-            quantity,
-            services (name)
-          `)
-          .eq("package_id", resolvedPackageId);
-
-        // Combine package_items and package_benefits
-        const allItems: PackageItem[] = [];
-        
-        // Add package items
-        if (packageItems) {
-          packageItems.forEach(item => {
-            // Avoid duplicates
-            if (!allItems.some(i => i.service_id === item.service_id)) {
-              allItems.push(item);
-            }
-          });
-        }
-        
-        // Add package benefits (extras) that aren't already in items
-        if (packageBenefits) {
-          packageBenefits.forEach(benefit => {
-            const serviceName = (benefit.services as any)?.name || 'Serviço';
-            // Check if already exists
-            if (!allItems.some(i => i.service_id === benefit.service_id)) {
-              allItems.push({
-                id: benefit.id,
-                service_name: serviceName,
-                service_id: benefit.service_id,
-                quantity: benefit.quantity || 1
-              });
-            }
-          });
-        }
-
-        setSubscriptionPackageItems(allItems);
-      }
     } else {
       setActiveSubscription(null);
       setSubscriptionPackageItems([]);
@@ -1090,16 +1084,20 @@ const Booking = () => {
     await handleConfirmBookingWithPayment(paymentMethod);
   };
 
+  const isWithinSubscriptionPeriod = (targetDate: Date): boolean => {
+    if (!activeSubscription) return true;
+    const subStart = startOfDay(activeSubscription.subscription_start_date);
+    const subEnd = endOfDay(activeSubscription.subscription_end_date);
+    return (
+      (isAfter(targetDate, subStart) || isEqual(targetDate, subStart)) &&
+      (isBefore(targetDate, subEnd) || isEqual(targetDate, subEnd))
+    );
+  };
+
   const validateSubscriptionForBooking = (targetDate: Date): boolean => {
     if (!usingSubscription || !activeSubscription) return true;
 
-    const subStart = startOfDay(activeSubscription.subscription_start_date);
-    const subEnd = endOfDay(activeSubscription.subscription_end_date);
-    const isWithinSubscriptionPeriod =
-      (isAfter(targetDate, subStart) || isEqual(targetDate, subStart)) &&
-      (isBefore(targetDate, subEnd) || isEqual(targetDate, subEnd));
-
-    if (!isWithinSubscriptionPeriod) {
+    if (!isWithinSubscriptionPeriod(targetDate)) {
       const startFormatted = format(activeSubscription.subscription_start_date, "dd/MM", { locale: ptBR });
       const endFormatted = format(activeSubscription.subscription_end_date, "dd/MM", { locale: ptBR });
       toast.error("Data fora do período da assinatura", {
@@ -1110,7 +1108,7 @@ const Booking = () => {
 
     if (subscriptionBookedWeeks.length >= activeSubscription.monthly_cuts_limit) {
       toast.error("Limite de agendamentos atingido", {
-        description: `Você já agendou ${activeSubscription.monthly_cuts_limit} vezes este mês.`
+        description: `Você já agendou todos os ${activeSubscription.monthly_cuts_limit} cortes deste ciclo.`
       });
       return false;
     }
@@ -1118,18 +1116,13 @@ const Booking = () => {
     if (isWeekBooked(targetDate)) {
       toast.error("Limite semanal atingido", {
         description: activeSubscription.weekly_booking_limit > 1
-          ? `Seu pacote permite ${activeSubscription.weekly_booking_limit} agendamentos por semana e você já usou todos nesta semana.`
+          ? `Seu pacote permite ${activeSubscription.weekly_booking_limit} agendamentos por semana e você já usou todos nesta semana. Escolha outra semana do ciclo.`
           : "Você já tem um agendamento nesta semana. Escolha uma data em outra semana."
       });
       return false;
     }
 
-    // Verify intelligent expiration based on the selected date
-    const isFirstAppointment = !activeSubscription.has_started;
-    const msPerWeek = 7 * 24 * 60 * 60 * 1000;
-    const startMs = isFirstAppointment ? targetDate.getTime() : activeSubscription.subscription_start_date.getTime();
-    const weeksElapsedAtSelectedDate = Math.max(0, Math.floor((targetDate.getTime() - startMs) / msPerWeek));
-
+    // Validate real monthly quota per service (allows reserving all cycle cuts across future weeks within validity)
     for (const service of selectedServices) {
       const packageItem = subscriptionPackageItems.find(item =>
         item.service_id === service.id ||
@@ -1139,12 +1132,10 @@ const Booking = () => {
       if (packageItem) {
         const limit = packageItem.quantity;
         const realUsed = serviceUsageThisMonth[service.id] || 0;
-        const expiredAmount = Math.floor((weeksElapsedAtSelectedDate * limit) / 4);
-        const serviceUsed = Math.min(limit, Math.max(realUsed, expiredAmount));
 
-        if (serviceUsed >= limit) {
-          toast.error(`Cota expirada para ${service.name}`, {
-            description: `O limite para esta data foi atingido (faltas passadas expiram créditos).`
+        if (realUsed >= limit) {
+          toast.error(`Limite de ${service.name} atingido`, {
+            description: `Você já utilizou todos os ${limit} créditos deste serviço neste ciclo.`
           });
           return false;
         }
@@ -1327,7 +1318,7 @@ const Booking = () => {
           });
         }
       }
-      fetchSubscriptionBookings();
+      await fetchSubscriptionBookings();
     }
 
     setLoading(false);
@@ -1496,7 +1487,7 @@ const Booking = () => {
 
     // Refresh subscription bookings to update remaining count
     if (usingSubscription) {
-      fetchSubscriptionBookings();
+      await fetchSubscriptionBookings();
     }
 
     setLoading(false);
@@ -1564,14 +1555,17 @@ const Booking = () => {
     return false;
   };
 
-  // Check if a date is in a week that already has a subscription booking
-  // (week is "full" when bookings in that week reached the package's weekly limit)
-  const isWeekBooked = (date: Date): boolean => {
-    const limit = activeSubscription?.weekly_booking_limit ?? 1;
-    const bookingsInWeek = subscriptionBookedWeeks.filter(bookedDate => 
+  // Count how many subscription bookings fall in the same week as the given date
+  const getBookingsInWeek = (date: Date): number => {
+    return subscriptionBookedWeeks.filter(bookedDate =>
       isSameWeek(date, bookedDate, { weekStartsOn: 0 })
     ).length;
-    return bookingsInWeek >= limit;
+  };
+
+  // Check if a date is in a week that already reached the weekly booking limit
+  const isWeekBooked = (date: Date): boolean => {
+    const limit = activeSubscription?.weekly_booking_limit ?? 1;
+    return getBookingsInWeek(date) >= limit;
   };
 
   // Modifiers for calendar to highlight booked weeks
@@ -1759,18 +1753,10 @@ const Booking = () => {
                         )
                       : null;
 
-                    // Calculate usage for this specific service
+                    // Calculate usage for this specific service across the active cycle
                     const realUsed = serviceUsageThisMonth[service.id] || 0;
                     const serviceLimit = packageItem?.quantity || 0;
-                    
-                    const msPerWeek = 7 * 24 * 60 * 60 * 1000;
-                    const startMs = activeSubscription ? activeSubscription.subscription_start_date.getTime() : Date.now();
-                    const weeksElapsed = activeSubscription ? Math.max(0, Math.floor((Date.now() - startMs) / msPerWeek)) : 0;
-                    
-                    // Expiração inteligente: pacote com 4 expira 1/sem. Pacote com 1 expira no fim do mês.
-                    const expiredAmount = Math.floor((weeksElapsed * serviceLimit) / 4);
-                    
-                    const serviceUsed = Math.min(serviceLimit, Math.max(realUsed, expiredAmount));
+                    const serviceUsed = Math.min(serviceLimit, realUsed);
                     const serviceRemaining = Math.max(0, serviceLimit - serviceUsed);
                     const isServiceLimitReached = usingSubscription && packageItem && serviceRemaining === 0;
 
@@ -1942,19 +1928,13 @@ const Booking = () => {
                   </div>
                   
                   {/* Service-by-service usage display */}
-                  {subscriptionPackageItems.length > 0 && (() => {
-                    const msPerWeek = 7 * 24 * 60 * 60 * 1000;
-                    const startMs = activeSubscription.subscription_start_date.getTime();
-                    const weeksElapsed = Math.max(0, Math.floor((Date.now() - startMs) / msPerWeek));
-                    return (
+                  {subscriptionPackageItems.length > 0 && (
                     <div className="space-y-2 mb-4">
-                      <p className="text-xs text-muted-foreground font-medium">Uso por serviço este mês:</p>
+                      <p className="text-xs text-muted-foreground font-medium">Uso por serviço neste ciclo:</p>
                       {subscriptionPackageItems.map((item) => {
                         const realUsed = serviceUsageThisMonth[item.service_id || ''] || 0;
                         const total = item.quantity;
-                        // Expiração inteligente: proporcional à quantidade do pacote
-                        const expiredAmount = Math.floor((weeksElapsed * total) / 4);
-                        const used = Math.min(total, Math.max(realUsed, expiredAmount));
+                        const used = Math.min(total, realUsed);
                         const remaining = Math.max(0, total - used);
                         const percentage = total > 0 ? (used / total) * 100 : 0;
                         const isExhausted = remaining === 0;
@@ -1977,8 +1957,7 @@ const Booking = () => {
                         );
                       })}
                     </div>
-                    );
-                  })()}
+                  )}
                   
                   {/* Show booked dates in current cycle */}
                   {subscriptionBookedWeeks.length > 0 && (() => {
@@ -2048,12 +2027,12 @@ const Booking = () => {
                           <div className="text-center bg-destructive/10 p-3 rounded-lg border border-destructive/30">
                             <p className="text-destructive text-sm font-medium mb-1">
                               {!hasWeeklySlots 
-                                ? "🚫 Limite de agendamentos semanais atingido!"
+                                ? "🚫 Limite de agendamentos do ciclo atingido!"
                                 : "🚫 Todos os benefícios foram utilizados!"}
                             </p>
                             <p className="text-destructive/80 text-xs">
                               {!hasWeeklySlots 
-                                ? `Você já agendou ${subscriptionBookedWeeks.length}x este mês (máx: ${activeSubscription.monthly_cuts_limit}).`
+                                ? `Você já agendou todos os ${activeSubscription.monthly_cuts_limit} horários deste ciclo.`
                                 : "Você já usou todos os seus benefícios deste mês."}
                             </p>
                           </div>
@@ -2264,7 +2243,17 @@ const Booking = () => {
                     locale={ptBR}
                     className="rounded-md border-0 pointer-events-auto w-full"
                   />
-                  {usingSubscription && selectedDate && isWeekBooked(selectedDate) && (
+                  {usingSubscription && selectedDate && !isWithinSubscriptionPeriod(selectedDate) && (
+                    <div className="mt-3 p-2 bg-destructive/10 border border-destructive/30 rounded-lg">
+                      <p className="text-xs text-destructive font-medium">
+                        ⚠️ Data fora da validade do plano!
+                      </p>
+                      <p className="text-[10px] text-destructive/80">
+                        {activeSubscription && `Escolha uma data entre ${format(activeSubscription.subscription_start_date, "dd/MM")} e ${format(activeSubscription.subscription_end_date, "dd/MM")}.`}
+                      </p>
+                    </div>
+                  )}
+                  {usingSubscription && selectedDate && isWithinSubscriptionPeriod(selectedDate) && isWeekBooked(selectedDate) && (
                     <div className="mt-3 p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg">
                       <p className="text-xs text-amber-500 font-medium">
                         ⚠️ {(activeSubscription?.weekly_booking_limit ?? 1) > 1
@@ -2272,10 +2261,25 @@ const Booking = () => {
                           : "Você já tem um agendamento nesta semana!"}
                       </p>
                       <p className="text-[10px] text-amber-400/80">
-                        Escolha uma data em outra semana ou cancele o agendamento existente.
+                        Escolha uma data em outra semana do seu ciclo (ou cancele o agendamento existente).
                       </p>
                     </div>
                   )}
+                  {usingSubscription && selectedDate && isWithinSubscriptionPeriod(selectedDate) && !isWeekBooked(selectedDate) && (() => {
+                    const weeklyLimit = activeSubscription?.weekly_booking_limit ?? 1;
+                    const usedInWeek = getBookingsInWeek(selectedDate);
+                    const remainingInWeek = Math.max(0, weeklyLimit - usedInWeek);
+                    return (
+                      <div className="mt-3 p-2 bg-green-500/10 border border-green-500/30 rounded-lg">
+                        <p className="text-xs text-green-500 font-medium">
+                          ✓ Semana disponível para agendamento
+                        </p>
+                        <p className="text-[10px] text-green-400/90">
+                          {usedInWeek}/{weeklyLimit} usado{usedInWeek === 1 ? "" : "s"} nesta semana • {remainingInWeek} crédito{remainingInWeek === 1 ? "" : "s"} disponíve{remainingInWeek === 1 ? "l" : "is"} nesta semana
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </CardContent>
               </Card>
 
@@ -2290,6 +2294,12 @@ const Booking = () => {
                 <CardContent className="px-3 sm:px-6">
                   {!selectedDate ? (
                     <p className="text-muted-foreground text-center py-6 sm:py-8 text-sm">Selecione uma data primeiro</p>
+                  ) : usingSubscription && (!isWithinSubscriptionPeriod(selectedDate) || isWeekBooked(selectedDate)) ? (
+                    <p className="text-amber-500 text-center py-6 sm:py-8 text-sm">
+                      {!isWithinSubscriptionPeriod(selectedDate)
+                        ? "Selecione uma data dentro da validade da assinatura"
+                        : "Limite desta semana atingido — selecione uma data em outra semana do ciclo"}
+                    </p>
                   ) : availableSlots.length === 0 ? (
                     <p className="text-muted-foreground text-center py-6 sm:py-8 text-sm">Nenhum horário disponível nesta data</p>
                   ) : (
