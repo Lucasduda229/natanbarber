@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { addDays, format, parseISO, subDays } from "date-fns";
+import { addDays, format, getDay, parseISO, subDays } from "date-fns";
 
 export interface SpecialHours {
   id: string;
@@ -50,14 +50,92 @@ export const getSpecialSlotsForDate = async (
 ): Promise<{ replace: string[] | null; extra: string[] }> => {
   const prevStr = format(subDays(parseISO(dateStr), 1), "yyyy-MM-dd");
   const { data, error } = await table().select("*").in("special_date", [dateStr, prevStr]);
-  if (error || !data) return { replace: null, extra: [] };
-  const rows = data as SpecialHours[];
+  if (error) {
+    throw error;
+  }
+  const rows = (data as SpecialHours[]) || [];
   const own = rows.find((r) => r.special_date === dateStr);
   const prev = rows.find((r) => r.special_date === prevStr);
   return {
     replace: own ? ownDaySlots(own) : null,
     extra: prev && isOvernight(prev) ? carrySlots(prev) : [],
   };
+};
+
+/**
+ * Retorna os horários permitidos (respeitando special_hours e time_slots) e os bloqueios de uma data.
+ */
+export const getAllowedSlotTimesForDate = async (
+  dateStr: string
+): Promise<{
+  fullDayBlocked: boolean;
+  allowedTimes: Set<string>;
+  blockedTimes: Set<string>;
+}> => {
+  const dayOfWeek = getDay(parseISO(dateStr));
+
+  const [{ data: weeklySlots, error: slotsError }, special, { data: blocks, error: blocksError }] =
+    await Promise.all([
+      supabase
+        .from("time_slots")
+        .select("slot_time, is_blocked")
+        .eq("day_of_week", dayOfWeek)
+        .eq("is_blocked", false)
+        .order("slot_time"),
+      getSpecialSlotsForDate(dateStr),
+      supabase
+        .from("blocked_dates")
+        .select("blocked_time")
+        .eq("blocked_date", dateStr),
+    ]);
+
+  if (slotsError) throw slotsError;
+  if (blocksError) throw blocksError;
+
+  const effectiveSlots = applySpecialSlots(weeklySlots || [], special, dateStr);
+  const allowedTimes = new Set(effectiveSlots.map((s) => s.slot_time.slice(0, 8)));
+
+  const fullDayBlocked = (blocks || []).some((b) => !b.blocked_time);
+  const blockedTimes = new Set(
+    (blocks || [])
+      .filter((b) => b.blocked_time)
+      .map((b) => (b.blocked_time as string).slice(0, 8))
+  );
+
+  return { fullDayBlocked, allowedTimes, blockedTimes };
+};
+
+/**
+ * Valida se todos os slots exigidos para o atendimento estão dentro do expediente efetivo
+ * (special_hours ou grade semanal) e livres de bloqueios.
+ */
+export const areAppointmentSlotsValid = async (
+  dateStr: string,
+  timesToCheck: string[]
+): Promise<{ valid: boolean; reason?: string }> => {
+  const { fullDayBlocked, allowedTimes, blockedTimes } = await getAllowedSlotTimesForDate(dateStr);
+
+  if (fullDayBlocked) {
+    return { valid: false, reason: "Este dia está bloqueado para agendamentos." };
+  }
+
+  for (const rawTime of timesToCheck) {
+    const slotTime = rawTime.slice(0, 8);
+    if (!allowedTimes.has(slotTime)) {
+      return {
+        valid: false,
+        reason: "Horário fora do expediente configurado para esta data.",
+      };
+    }
+    if (blockedTimes.has(slotTime)) {
+      return {
+        valid: false,
+        reason: "Este horário já está reservado ou bloqueado.",
+      };
+    }
+  }
+
+  return { valid: true };
 };
 
 /** Combina slots semanais com o horário especial (mantém o formato de objeto do time_slots) */

@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { getSpecialSlotsForDate, applySpecialSlots, fetchUpcomingSpecialDates } from "@/lib/specialHours";
+import { getSpecialSlotsForDate, applySpecialSlots, fetchUpcomingSpecialDates, areAppointmentSlotsValid } from "@/lib/specialHours";
 import { useAuth } from "@/hooks/useAuth";
 import { generatePixPayload } from "@/lib/pix";
 import { QRCodeSVG } from "qrcode.react";
@@ -186,6 +186,7 @@ const Booking = () => {
   const [formErrors, setFormErrors] = useState<{ name?: string; whatsapp?: string }>({});
   const stepContentRef = useRef<HTMLDivElement>(null);
   const prevStepRef = useRef(1);
+  const slotsRequestIdRef = useRef(0);
 
   // Animated step transition
   const animateStepTransition = useCallback((direction: "forward" | "backward") => {
@@ -862,6 +863,9 @@ const Booking = () => {
   };
 
   const fetchAvailableSlots = async (date: Date) => {
+    const requestId = ++slotsRequestIdRef.current;
+    setAvailableSlots([]);
+
     const dayOfWeek = getDay(date);
     const dateStr = format(date, "yyyy-MM-dd");
 
@@ -869,89 +873,102 @@ const Booking = () => {
     const currentTotalDuration = getEffectiveDuration(selectedServices, usingSubscription);
     const currentRequiredSlots = Math.ceil(currentTotalDuration / 30) || 1;
 
-    let { data: slots, error: slotsError } = await supabase
-      .from("time_slots")
-      .select("*")
-      .eq("day_of_week", dayOfWeek)
-      .eq("is_blocked", false)
-      .order("slot_time");
+    try {
+      const { data: weeklySlots, error: slotsError } = await supabase
+        .from("time_slots")
+        .select("*")
+        .eq("day_of_week", dayOfWeek)
+        .eq("is_blocked", false)
+        .order("slot_time");
 
-    if (slotsError) {
-      console.error("Error fetching slots:", slotsError);
-      return;
-    }
-
-    // Horário especial: substitui o semanal nesta data e/ou soma a madrugada
-    // de um horário que virou a noite no dia anterior
-    const special = await getSpecialSlotsForDate(dateStr);
-    slots = applySpecialSlots(slots as any[], special, dateStr) as any;
-
-    // Fetch ALL blocked times (manual + auto-generated from appointments)
-    // This is the primary source of truth for clients because RLS prevents
-    // them from seeing other users' appointments
-    const { data: allBlocks } = await supabase
-      .from("blocked_dates")
-      .select("blocked_time")
-      .eq("blocked_date", dateStr);
-
-    // Se houver bloqueio de dia inteiro (blocked_time === null), nenhum horário fica disponível
-    if (allBlocks?.some((b) => !b.blocked_time)) {
-      setBookedTimes([]);
-      setAvailableSlots([]);
-      return;
-    }
-
-    const occupiedTimes = new Set<string>(
-      allBlocks?.map((b) => b.blocked_time).filter(Boolean) as string[] || []
-    );
-
-    setBookedTimes(Array.from(occupiedTimes));
-
-    // Filtrar horários que já passaram (para o dia atual)
-    const now = new Date();
-    const isToday = format(date, "yyyy-MM-dd") === format(now, "yyyy-MM-dd");
-    const currentTime = format(now, "HH:mm:ss");
-
-    // Get all slot times for checking consecutive availability
-    const allSlotTimes = slots?.map(s => s.slot_time) || [];
-
-    // Debug logging removed for performance
-
-    const availableSlots = slots?.filter((slot) => {
-      // Excluir horários ocupados
-      if (occupiedTimes.has(slot.slot_time)) {
-        return false;
+      if (slotsError) {
+        console.error("Error fetching slots:", slotsError);
+        return;
       }
-      // Se for hoje, excluir horários que já passaram
-      if (isToday && slot.slot_time <= currentTime) {
-        return false;
+
+      // Horário especial: substitui o semanal nesta data e/ou soma a madrugada
+      // de um horário que virou a noite no dia anterior
+      const special = await getSpecialSlotsForDate(dateStr);
+      const slots = applySpecialSlots(weeklySlots as any[], special, dateStr) as TimeSlot[];
+
+      // Fetch ALL blocked times (manual + auto-generated from appointments)
+      // This is the primary source of truth for clients because RLS prevents
+      // them from seeing other users' appointments
+      const { data: allBlocks, error: blocksError } = await supabase
+        .from("blocked_dates")
+        .select("blocked_time")
+        .eq("blocked_date", dateStr);
+
+      if (blocksError) {
+        console.error("Error fetching blocked dates:", blocksError);
+        return;
       }
-      
-      // Check if we have enough consecutive slots for the total service duration
-      if (currentRequiredSlots > 1) {
-        for (let i = 1; i < currentRequiredSlots; i++) {
-          const nextSlotTime = addMinutesToTime(slot.slot_time, i * 30);
-          // The next required slot must exist within the day's operating hours.
-          // If the shop closes at 18:30, a 60min service starting at 18:30 would
-          // need a 19:00 slot that doesn't exist -> not available.
-          if (!allSlotTimes.includes(nextSlotTime)) {
-            return false;
-          }
-          // The next slot must also not be occupied/blocked
-          if (occupiedTimes.has(nextSlotTime)) {
-            return false;
-          }
-          // Check if next slot is not in the past for today
-          if (isToday && nextSlotTime <= currentTime) {
-            return false;
+
+      if (requestId !== slotsRequestIdRef.current) return;
+
+      // Se houver bloqueio de dia inteiro (blocked_time === null), nenhum horário fica disponível
+      if (allBlocks?.some((b) => !b.blocked_time)) {
+        setBookedTimes([]);
+        setAvailableSlots([]);
+        return;
+      }
+
+      const occupiedTimes = new Set<string>(
+        allBlocks?.map((b) => b.blocked_time).filter(Boolean) as string[] || []
+      );
+
+      setBookedTimes(Array.from(occupiedTimes));
+
+      // Filtrar horários que já passaram (para o dia atual)
+      const now = new Date();
+      const isToday = format(date, "yyyy-MM-dd") === format(now, "yyyy-MM-dd");
+      const currentTime = format(now, "HH:mm:ss");
+
+      // Get all slot times for checking consecutive availability
+      const allSlotTimes = slots?.map(s => s.slot_time) || [];
+
+      const availableSlots = slots?.filter((slot) => {
+        // Excluir horários ocupados
+        if (occupiedTimes.has(slot.slot_time)) {
+          return false;
+        }
+        // Se for hoje, excluir horários que já passaram
+        if (isToday && slot.slot_time <= currentTime) {
+          return false;
+        }
+
+        // Check if we have enough consecutive slots for the total service duration
+        if (currentRequiredSlots > 1) {
+          for (let i = 1; i < currentRequiredSlots; i++) {
+            const nextSlotTime = addMinutesToTime(slot.slot_time, i * 30);
+            // The next required slot must exist within the day's operating hours.
+            // If the shop closes at 18:30, a 60min service starting at 18:30 would
+            // need a 19:00 slot that doesn't exist -> not available.
+            if (!allSlotTimes.includes(nextSlotTime)) {
+              return false;
+            }
+            // The next slot must also not be occupied/blocked
+            if (occupiedTimes.has(nextSlotTime)) {
+              return false;
+            }
+            // Check if next slot is not in the past for today
+            if (isToday && nextSlotTime <= currentTime) {
+              return false;
+            }
           }
         }
-      }
-      
-      return true;
-    }) || [];
 
-    setAvailableSlots(availableSlots);
+        return true;
+      }) || [];
+
+      setAvailableSlots(availableSlots);
+    } catch (err) {
+      console.error("Error loading available slots:", err);
+      if (requestId === slotsRequestIdRef.current) {
+        setAvailableSlots([]);
+        toast.error("Erro ao carregar horários disponíveis. Tente novamente.");
+      }
+    }
   };
 
   const handleServiceSelect = (service: Service) => {
@@ -1035,6 +1052,7 @@ const Booking = () => {
   const handleDateSelect = (date: Date | undefined) => {
     setSelectedDate(date);
     setSelectedTime(null);
+    setAvailableSlots([]);
   };
 
   const handleTimeSelect = (time: string) => {
@@ -1189,7 +1207,26 @@ const Booking = () => {
     for (let i = 1; i < requiredSlots; i++) {
       timesToCheck.push(addMinutesToTime(selectedTime, i * 30));
     }
-    
+
+    try {
+      const slotValidation = await areAppointmentSlotsValid(appointmentDate, timesToCheck);
+      if (!slotValidation.valid) {
+        setLoading(false);
+        toast.error("Horário indisponível", {
+          description: slotValidation.reason || "Este horário não está disponível para a data selecionada.",
+        });
+        fetchAvailableSlots(selectedDate);
+        return;
+      }
+    } catch (validationError) {
+      console.error("Error validating appointment slots:", validationError);
+      setLoading(false);
+      toast.error("Erro ao validar horário", {
+        description: "Não foi possível confirmar o expediente. Tente novamente.",
+      });
+      return;
+    }
+
     const { data: existingAppointments } = await supabase
       .from("appointments")
       .select("id")
@@ -1386,7 +1423,26 @@ const Booking = () => {
     for (let i = 1; i < requiredSlots; i++) {
       timesToCheck.push(addMinutesToTime(selectedTime, i * 30));
     }
-    
+
+    try {
+      const slotValidation = await areAppointmentSlotsValid(appointmentDate, timesToCheck);
+      if (!slotValidation.valid) {
+        setLoading(false);
+        toast.error("Horário indisponível", {
+          description: slotValidation.reason || "Este horário não está disponível para a data selecionada.",
+        });
+        fetchAvailableSlots(selectedDate);
+        return;
+      }
+    } catch (validationError) {
+      console.error("Error validating appointment slots:", validationError);
+      setLoading(false);
+      toast.error("Erro ao validar horário", {
+        description: "Não foi possível confirmar o expediente. Tente novamente.",
+      });
+      return;
+    }
+
     const { data: existingAppointments } = await supabase
       .from("appointments")
       .select("id")

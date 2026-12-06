@@ -13,8 +13,31 @@ interface AppointmentData {
   notes?: string;
   payment_method?: string;
   check_availability?: boolean;
+  enforce_operating_hours?: boolean;
   total_duration_minutes?: number;
 }
+
+const toMinutes = (t: string): number => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+};
+
+const fromMinutes = (m: number): string =>
+  `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:00`;
+
+const generateSlotTimes = (start: string, end: string): string[] => {
+  const out: string[] = [];
+  for (let m = toMinutes(start); m <= toMinutes(end); m += 30) {
+    out.push(fromMinutes(m));
+  }
+  return out;
+};
+
+const getPreviousDateStr = (dateStr: string): string => {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+};
 
 // Helper function to add minutes to a time string (HH:mm:ss)
 const addMinutesToTime = (timeStr: string, minutes: number): string => {
@@ -159,20 +182,100 @@ Deno.serve(async (req) => {
         const requiredSlots = Math.ceil(totalDuration / 30);
         
         // Generate all time slots that will be occupied
-        const timesToCheck = [appointment.appointment_time];
-        for (let i = 1; i < requiredSlots; i++) {
+        const startMins = toMinutes(appointment.appointment_time);
+        const timesToCheck: string[] = [];
+        for (let i = 0; i < requiredSlots; i++) {
+          if (startMins + i * 30 >= 1440) {
+            return new Response(
+              JSON.stringify({
+                success: false,
+                error: "Horário ultrapassa o limite do expediente deste dia!"
+              }),
+              { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
           timesToCheck.push(addMinutesToTime(appointment.appointment_time, i * 30));
         }
-        
-        // Check if any of the required time slots are BLOCKED (manual blocks by admin)
-        const { data: blockedSlots } = await supabaseAdmin
+
+        // Enforce special_hours / weekly time_slots for customer bookings
+        if (appointment.enforce_operating_hours) {
+          const prevDateStr = getPreviousDateStr(appointment.appointment_date);
+          const dayOfWeek = new Date(`${appointment.appointment_date}T12:00:00Z`).getUTCDay();
+
+          const [{ data: specialRows, error: specialErr }, { data: weeklySlots, error: weeklyErr }] = await Promise.all([
+            supabaseAdmin
+              .from("special_hours")
+              .select("special_date, start_time, end_time")
+              .in("special_date", [appointment.appointment_date, prevDateStr]),
+            supabaseAdmin
+              .from("time_slots")
+              .select("slot_time")
+              .eq("day_of_week", dayOfWeek)
+              .eq("is_blocked", false),
+          ]);
+
+          if (specialErr || weeklyErr) {
+            console.error("Error validating operating hours:", specialErr || weeklyErr);
+            return new Response(
+              JSON.stringify({ success: false, error: "Erro ao validar horário de funcionamento." }),
+              { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+
+          const own = (specialRows || []).find((r: any) => r.special_date === appointment.appointment_date);
+          const prev = (specialRows || []).find((r: any) => r.special_date === prevDateStr);
+
+          const allowedSet = new Set<string>();
+          if (own) {
+            const ownOvernight = toMinutes(own.end_time) <= toMinutes(own.start_time);
+            const ownSlots = ownOvernight
+              ? generateSlotTimes(own.start_time, "23:30")
+              : generateSlotTimes(own.start_time, own.end_time);
+            ownSlots.forEach((s) => allowedSet.add(s));
+          } else {
+            (weeklySlots || []).forEach((s: any) => allowedSet.add(String(s.slot_time).slice(0, 8)));
+          }
+
+          if (prev && toMinutes(prev.end_time) <= toMinutes(prev.start_time)) {
+            const prevEndMin = toMinutes(prev.end_time);
+            if (prevEndMin > 0) {
+              generateSlotTimes("00:00", fromMinutes(prevEndMin - 30)).forEach((s) => allowedSet.add(s));
+            }
+          }
+
+          const outsideHours = timesToCheck.some((t) => !allowedSet.has(t.slice(0, 8)));
+          if (outsideHours) {
+            return new Response(
+              JSON.stringify({
+                success: false,
+                error: "Horário fora do expediente configurado para esta data!"
+              }),
+              { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+        }
+
+        // Check full-day block or specific blocked slots
+        const { data: dayBlocks } = await supabaseAdmin
           .from("blocked_dates")
           .select("blocked_time")
-          .eq("blocked_date", appointment.appointment_date)
-          .in("blocked_time", timesToCheck);
+          .eq("blocked_date", appointment.appointment_date);
 
-        if (blockedSlots && blockedSlots.length > 0) {
-          console.log("Blocked slots found:", blockedSlots);
+        const isFullDayBlocked = (dayBlocks || []).some((b: any) => !b.blocked_time);
+        if (isFullDayBlocked) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              error: "Este dia está bloqueado para agendamentos!"
+            }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const blockedSet = new Set(
+          (dayBlocks || []).filter((b: any) => b.blocked_time).map((b: any) => String(b.blocked_time).slice(0, 8))
+        );
+        if (timesToCheck.some((t) => blockedSet.has(t.slice(0, 8)))) {
           return new Response(
             JSON.stringify({ 
               success: false, 
