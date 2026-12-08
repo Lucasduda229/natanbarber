@@ -75,9 +75,21 @@ export function PWAUpdatePrompt() {
     cleanupRogueServiceWorkers();
 
     const initialCheck = async () => {
-      const { hasUpdate } = await checkServerVersion();
+      const { hasUpdate, serverVersion } = await checkServerVersion();
       if (hasUpdate) {
         console.log("[PWA] Nova versão detectada via version.json!");
+        const alreadyTried = serverVersion && sessionStorage.getItem("pwa_auto_updated_to") === serverVersion;
+        if (serverVersion && !alreadyTried) {
+          sessionStorage.setItem("pwa_auto_updated_to", serverVersion);
+          setIsUpdating(true);
+          try {
+            updateServiceWorker(true);
+          } catch {
+            // continua com limpeza e reload
+          }
+          await forceAppUpdate({ notify: false });
+          return;
+        }
         setShowBanner(true);
       }
     };
@@ -85,11 +97,14 @@ export function PWAUpdatePrompt() {
     initialCheck();
 
     // Timer secundário de polling leve para version.json
-    checkTimerRef.current = setInterval(initialCheck, 45 * 1000);
+    checkTimerRef.current = setInterval(async () => {
+      const { hasUpdate } = await checkServerVersion();
+      if (hasUpdate) setShowBanner(true);
+    }, 45 * 1000);
     return () => {
       if (checkTimerRef.current) clearInterval(checkTimerRef.current);
     };
-  }, []);
+  }, [updateServiceWorker]);
 
   // Quando o VitePWA detectar nova versão no SW
   useEffect(() => {

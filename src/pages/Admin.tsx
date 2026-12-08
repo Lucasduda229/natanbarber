@@ -1459,18 +1459,22 @@ const Admin = () => {
         b => b.blocked_date === date && b.blocked_time === normalizedTime
       );
       if (existingBlock) {
-        toast.error("Este horário já está bloqueado");
+        toast.error(
+          existingBlock.reason === "Fora do horário especial"
+            ? "Este horário já está bloqueado pelo Horário para Dia Específico"
+            : "Este horário já está bloqueado"
+        );
         return;
       }
     } else {
       // Ao bloquear o dia inteiro, remove bloqueios manuais avulsos do mesmo dia
-      // para não exibir horários soltos duplicados
+      // mantendo reservas de agendamentos e bloqueios automáticos de horário especial
       await supabase
         .from("blocked_dates")
         .delete()
         .eq("blocked_date", date)
         .not("blocked_time", "is", null)
-        .or("reason.is.null,reason.neq.Horário reservado");
+        .or("reason.is.null,and(reason.neq.Horário reservado,reason.neq.Fora do horário especial)");
     }
 
     const { error } = await supabase
@@ -1500,7 +1504,7 @@ const Admin = () => {
         .from("blocked_dates")
         .delete()
         .eq("blocked_date", fullDayDate)
-        .or("blocked_time.is.null,reason.is.null,reason.neq.Horário reservado");
+        .or("blocked_time.is.null,reason.is.null,and(reason.neq.Horário reservado,reason.neq.Fora do horário especial)");
 
       if (error) {
         toast.error("Erro ao desbloquear dia");
@@ -1529,7 +1533,7 @@ const Admin = () => {
     const { error } = await supabase
       .from("blocked_dates")
       .delete()
-      .neq("id", "00000000-0000-0000-0000-000000000000"); // Delete all rows
+      .or("reason.is.null,reason.neq.Fora do horário especial");
 
     if (error) {
       toast.error("Erro ao desbloquear horários");
@@ -2953,9 +2957,9 @@ const Admin = () => {
               <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 sm:pb-6">
                 <CardTitle className="flex items-center gap-2 text-foreground text-base sm:text-lg">
                   <Unlock className="w-4 h-4 sm:w-5 sm:h-5 text-primary" />
-                  Bloqueados ({blockedDates.filter(b => b.blocked_date >= format(new Date(), "yyyy-MM-dd")).length})
+                  Bloqueados ({blockedDates.filter(b => b.blocked_date >= format(new Date(), "yyyy-MM-dd") && b.reason !== "Fora do horário especial").length})
                 </CardTitle>
-                {blockedDates.filter(b => b.blocked_date >= format(new Date(), "yyyy-MM-dd")).length > 0 && (
+                {blockedDates.filter(b => b.blocked_date >= format(new Date(), "yyyy-MM-dd") && b.reason !== "Fora do horário especial").length > 0 && (
                   <AlertDialog>
                     <AlertDialogTrigger asChild>
                       <Button
@@ -2971,7 +2975,7 @@ const Admin = () => {
                       <AlertDialogHeader>
                         <AlertDialogTitle>Desbloquear Todos</AlertDialogTitle>
                         <AlertDialogDescription>
-                          Isso vai desbloquear <strong>{blockedDates.length} horário(s)</strong>, incluindo:
+                          Isso vai desbloquear <strong>{blockedDates.filter(b => b.reason !== "Fora do horário especial").length} horário(s)</strong>, incluindo:
                           <br /><br />
                           • Horários bloqueados manualmente
                           <br />
@@ -2995,7 +2999,9 @@ const Admin = () => {
               <CardContent>
                 {(() => {
                   const today = format(new Date(), "yyyy-MM-dd");
-                  const futureBlockedDates = blockedDates.filter(blocked => blocked.blocked_date >= today);
+                  const futureBlockedDates = blockedDates.filter(
+                    blocked => blocked.blocked_date >= today && blocked.reason !== "Fora do horário especial"
+                  );
 
                   // Datas que estão com o DIA INTEIRO bloqueado (blocked_time === null)
                   const fullDayBlockedSet = new Set(

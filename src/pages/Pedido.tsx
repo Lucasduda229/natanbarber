@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { getSpecialSlotsForDate, applySpecialSlots, areAppointmentSlotsValid } from "@/lib/specialHours";
+import { areAppointmentSlotsValid, fetchAvailableSlotsFromServer } from "@/lib/specialHours";
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { WhatsAppButton } from "@/components/WhatsAppButton";
 import OpenClosedBadge from "@/components/OpenClosedBadge";
@@ -47,7 +47,6 @@ const Pedido = () => {
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(undefined);
   const [availableSlots, setAvailableSlots] = useState<TimeSlot[]>([]);
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
-  const [bookedTimes, setBookedTimes] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const { user } = useAuth();
   const [success, setSuccess] = useState(false);
@@ -119,94 +118,12 @@ const Pedido = () => {
     const requestId = ++slotsRequestIdRef.current;
     setAvailableSlots([]);
 
-    const dayOfWeek = getDay(date);
     const dateStr = format(date, "yyyy-MM-dd");
 
     try {
-      const { data: weeklySlots, error: slotsError } = await supabase
-        .from("time_slots")
-        .select("*")
-        .eq("day_of_week", dayOfWeek)
-        .eq("is_blocked", false)
-        .order("slot_time");
-
-      if (slotsError) {
-        console.error("Error fetching slots:", slotsError);
-        return;
-      }
-
-      // Horário especial: substitui o semanal nesta data e/ou soma a madrugada
-      // de um horário que virou a noite no dia anterior
-      const special = await getSpecialSlotsForDate(dateStr);
-      const slots = applySpecialSlots(weeklySlots as any[], special, dateStr) as TimeSlot[];
-
-      const [{ data: blockedDates, error: blocksError }, { data: appointments, error: apptsError }] =
-        await Promise.all([
-          supabase
-            .from("blocked_dates")
-            .select("blocked_time")
-            .eq("blocked_date", dateStr),
-          supabase
-            .from("appointments")
-            .select("appointment_time")
-            .eq("appointment_date", dateStr)
-            .neq("status", "cancelled"),
-        ]);
-
-      if (blocksError || apptsError) {
-        console.error("Error fetching availability:", blocksError || apptsError);
-        return;
-      }
-
+      const slots = await fetchAvailableSlotsFromServer(dateStr, totalDuration);
       if (requestId !== slotsRequestIdRef.current) return;
-
-      if (blockedDates?.some((b) => !b.blocked_time)) {
-        setBookedTimes([]);
-        setAvailableSlots([]);
-        return;
-      }
-
-      const blockedTimes = blockedDates?.map((b) => b.blocked_time).filter(Boolean) as string[] || [];
-      const bookedTimesArray = appointments?.map((a) => a.appointment_time) || [];
-      setBookedTimes(bookedTimesArray);
-
-      // Filter past times for today
-      const now = new Date();
-      const isToday = format(date, "yyyy-MM-dd") === format(now, "yyyy-MM-dd");
-      const currentTime = format(now, "HH:mm:ss");
-
-      // Get all slot times for checking consecutive availability
-      const allSlotTimes = slots?.map(s => s.slot_time) || [];
-      const unavailableTimes = new Set([...blockedTimes, ...bookedTimesArray]);
-
-      const available = slots?.filter((slot) => {
-        // Basic availability check
-        if (unavailableTimes.has(slot.slot_time)) {
-          return false;
-        }
-        if (isToday && slot.slot_time <= currentTime) {
-          return false;
-        }
-
-        // Check if we have enough consecutive slots for the total service duration
-        if (requiredSlots > 1) {
-          for (let i = 1; i < requiredSlots; i++) {
-            const nextSlotTime = addMinutesToTime(slot.slot_time, i * 30);
-            // Check if next slot exists and is available
-            if (!allSlotTimes.includes(nextSlotTime) || unavailableTimes.has(nextSlotTime)) {
-              return false;
-            }
-            // Check if next slot is not in the past for today
-            if (isToday && nextSlotTime <= currentTime) {
-              return false;
-            }
-          }
-        }
-
-        return true;
-      }) || [];
-
-      setAvailableSlots(available);
+      setAvailableSlots(slots);
     } catch (err) {
       console.error("Error loading available slots:", err);
       if (requestId === slotsRequestIdRef.current) {

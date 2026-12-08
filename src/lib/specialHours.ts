@@ -62,6 +62,22 @@ export const getSpecialSlotsForDate = async (
   };
 };
 
+const isMissingRpcError = (err: any): boolean => {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  return (
+    code === "PGRST202" ||
+    code === "42883" ||
+    msg.includes("Could not find the function") ||
+    msg.includes("does not exist")
+  );
+};
+
+const addMinutes = (timeStr: string, minutes: number): string => {
+  const total = toMin(timeStr) + minutes;
+  return total >= 1440 ? "" : fromMin(total);
+};
+
 /**
  * Retorna os horários permitidos (respeitando special_hours e time_slots) e os bloqueios de uma data.
  */
@@ -72,28 +88,12 @@ export const getAllowedSlotTimesForDate = async (
   allowedTimes: Set<string>;
   blockedTimes: Set<string>;
 }> => {
-  const dayOfWeek = getDay(parseISO(dateStr));
+  const { data: blocks, error: blocksError } = await supabase
+    .from("blocked_dates")
+    .select("blocked_time")
+    .eq("blocked_date", dateStr);
 
-  const [{ data: weeklySlots, error: slotsError }, special, { data: blocks, error: blocksError }] =
-    await Promise.all([
-      supabase
-        .from("time_slots")
-        .select("slot_time, is_blocked")
-        .eq("day_of_week", dayOfWeek)
-        .eq("is_blocked", false)
-        .order("slot_time"),
-      getSpecialSlotsForDate(dateStr),
-      supabase
-        .from("blocked_dates")
-        .select("blocked_time")
-        .eq("blocked_date", dateStr),
-    ]);
-
-  if (slotsError) throw slotsError;
   if (blocksError) throw blocksError;
-
-  const effectiveSlots = applySpecialSlots(weeklySlots || [], special, dateStr);
-  const allowedTimes = new Set(effectiveSlots.map((s) => s.slot_time.slice(0, 8)));
 
   const fullDayBlocked = (blocks || []).some((b) => !b.blocked_time);
   const blockedTimes = new Set(
@@ -102,7 +102,103 @@ export const getAllowedSlotTimesForDate = async (
       .map((b) => (b.blocked_time as string).slice(0, 8))
   );
 
+  // Prefere fonte única no banco (get_effective_operating_slots)
+  const { data: rpcSlots, error: rpcError } = await (supabase as any).rpc(
+    "get_effective_operating_slots",
+    { p_date: dateStr }
+  );
+
+  if (!rpcError && Array.isArray(rpcSlots)) {
+    const allowedTimes = new Set(
+      rpcSlots.map((r: { slot_time: string }) => String(r.slot_time).slice(0, 8))
+    );
+    return { fullDayBlocked, allowedTimes, blockedTimes };
+  }
+
+  if (rpcError && !isMissingRpcError(rpcError)) {
+    throw rpcError;
+  }
+
+  // Fallback apenas enquanto a migração SQL não for aplicada
+  const dayOfWeek = getDay(parseISO(dateStr));
+  const [{ data: weeklySlots, error: slotsError }, special] = await Promise.all([
+    supabase
+      .from("time_slots")
+      .select("slot_time, is_blocked")
+      .eq("day_of_week", dayOfWeek)
+      .eq("is_blocked", false)
+      .order("slot_time"),
+    getSpecialSlotsForDate(dateStr),
+  ]);
+
+  if (slotsError) throw slotsError;
+
+  const effectiveSlots = applySpecialSlots(weeklySlots || [], special, dateStr);
+  const allowedTimes = new Set(effectiveSlots.map((s) => s.slot_time.slice(0, 8)));
+
   return { fullDayBlocked, allowedTimes, blockedTimes };
+};
+
+/**
+ * Busca os horários realmente disponíveis diretamente do banco via RPC get_available_slots.
+ * Mantém fallback seguro caso a função SQL ainda não tenha sido aplicada.
+ */
+export const fetchAvailableSlotsFromServer = async (
+  dateStr: string,
+  durationMinutes: number
+): Promise<{ id: string; slot_time: string; is_blocked: boolean }[]> => {
+  const safeDuration = Math.max(durationMinutes || 0, 30);
+
+  const { data: rpcData, error: rpcError } = await (supabase as any).rpc(
+    "get_available_slots",
+    { p_date: dateStr, p_duration_minutes: safeDuration }
+  );
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    return rpcData.map((row: { slot_time: string }) => {
+      const normalized = String(row.slot_time).slice(0, 8);
+      return {
+        id: `rpc-${dateStr}-${normalized}`,
+        slot_time: normalized,
+        is_blocked: false,
+      };
+    });
+  }
+
+  if (rpcError && !isMissingRpcError(rpcError)) {
+    throw rpcError;
+  }
+
+  // Fallback apenas enquanto a migração SQL não estiver aplicada
+  const { fullDayBlocked, allowedTimes, blockedTimes } = await getAllowedSlotTimesForDate(dateStr);
+  if (fullDayBlocked) return [];
+
+  const requiredSlots = Math.ceil((durationMinutes || 0) / 30) || 1;
+  const now = new Date();
+  const isToday = dateStr === format(now, "yyyy-MM-dd");
+  const currentTime = format(now, "HH:mm:ss");
+
+  const sortedAllowed = Array.from(allowedTimes).sort();
+  return sortedAllowed
+    .filter((slotTime) => {
+      if (blockedTimes.has(slotTime)) return false;
+      if (isToday && slotTime <= currentTime) return false;
+
+      for (let i = 1; i < requiredSlots; i++) {
+        const nextSlot = addMinutes(slotTime, i * 30);
+        if (!nextSlot || !allowedTimes.has(nextSlot) || blockedTimes.has(nextSlot)) {
+          return false;
+        }
+        if (isToday && nextSlot <= currentTime) return false;
+      }
+
+      return true;
+    })
+    .map((slotTime) => ({
+      id: `slot-${dateStr}-${slotTime}`,
+      slot_time: slotTime,
+      is_blocked: false,
+    }));
 };
 
 /**
