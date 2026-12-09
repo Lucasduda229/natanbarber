@@ -260,6 +260,89 @@ export const fetchUpcomingSpecialDates = async (fromDate: string): Promise<strin
   return Array.from(out).filter((d) => d >= fromDate);
 };
 
+export interface CalendarConfig {
+  openDays: number[];
+  fullBlockedDates: string[];
+  specialDates: string[];
+}
+
+export const DEFAULT_CALENDAR_CONFIG: CalendarConfig = {
+  openDays: [1, 2, 3, 4, 5, 6],
+  fullBlockedDates: [],
+  specialDates: [],
+};
+
+/**
+ * Carrega dias semanais abertos, datas com dia inteiro bloqueado e datas com horário especial.
+ */
+export const fetchCalendarConfig = async (fromDate?: string): Promise<CalendarConfig> => {
+  const todayStr = fromDate || format(new Date(), "yyyy-MM-dd");
+
+  const [{ data: slotDays, error: slotsErr }, { data: fullBlocks, error: blocksErr }, specialDates] =
+    await Promise.all([
+      supabase.from("time_slots").select("day_of_week").eq("is_blocked", false),
+      supabase
+        .from("blocked_dates")
+        .select("blocked_date")
+        .is("blocked_time", null)
+        .gte("blocked_date", todayStr),
+      fetchUpcomingSpecialDates(todayStr),
+    ]);
+
+  if (slotsErr) console.error("Error fetching open days:", slotsErr);
+  if (blocksErr) console.error("Error fetching full blocked dates:", blocksErr);
+
+  const parsedDays = slotDays
+    ? Array.from(new Set(slotDays.map((r: { day_of_week: number }) => r.day_of_week)))
+    : [];
+
+  return {
+    openDays: parsedDays.length > 0 ? parsedDays : DEFAULT_CALENDAR_CONFIG.openDays,
+    fullBlockedDates: fullBlocks ? fullBlocks.map((b: { blocked_date: string }) => b.blocked_date) : [],
+    specialDates,
+  };
+};
+
+/**
+ * Regra unificada para habilitar/desabilitar datas no calendário (/booking e /pedido).
+ */
+export const isCalendarDateDisabled = (
+  date: Date,
+  config: CalendarConfig,
+  options?: { isSubscriber?: boolean }
+): boolean => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  if (date < today) return true;
+
+  const dateStr = format(date, "yyyy-MM-dd");
+  if (config.fullBlockedDates.includes(dateStr)) return true;
+
+  const dayOfWeek = getDay(date);
+  const hasSpecial = config.specialDates.includes(dateStr);
+  if (!config.openDays.includes(dayOfWeek) && !hasSpecial) return true;
+
+  if (options?.isSubscriber && dayOfWeek === 6) return true;
+
+  return false;
+};
+
+/**
+ * Escuta alterações em tempo real na agenda (blocked_dates, special_hours e time_slots).
+ */
+export const subscribeScheduleChanges = (onChange: () => void): (() => void) => {
+  const channel = supabase
+    .channel(`schedule-sync-${Math.random().toString(36).slice(2)}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "blocked_dates" }, onChange)
+    .on("postgres_changes", { event: "*", schema: "public", table: "special_hours" }, onChange)
+    .on("postgres_changes", { event: "*", schema: "public", table: "time_slots" }, onChange)
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+};
+
 export const listSpecialHours = async (fromDate: string): Promise<SpecialHours[]> => {
   const { data, error } = await table().select("*").gte("special_date", fromDate).order("special_date");
   if (error) throw error;

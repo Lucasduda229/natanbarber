@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from "react";
-import { format, getDay } from "date-fns";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { Scissors, Calendar as CalendarIcon, Clock, User, Phone, CheckCircle, MapPin, Check, Wallet, Store } from "lucide-react";
 import pixIcon from "@/assets/pix-icon-new.png";
@@ -12,7 +12,15 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { areAppointmentSlotsValid, fetchAvailableSlotsFromServer } from "@/lib/specialHours";
+import {
+  CalendarConfig,
+  DEFAULT_CALENDAR_CONFIG,
+  fetchCalendarConfig,
+  isCalendarDateDisabled,
+  subscribeScheduleChanges,
+  areAppointmentSlotsValid,
+  fetchAvailableSlotsFromServer,
+} from "@/lib/specialHours";
 import AnimatedBackground from "@/components/AnimatedBackground";
 import { WhatsAppButton } from "@/components/WhatsAppButton";
 import OpenClosedBadge from "@/components/OpenClosedBadge";
@@ -50,7 +58,11 @@ const Pedido = () => {
   const [loading, setLoading] = useState(false);
   const { user } = useAuth();
   const [success, setSuccess] = useState(false);
+  const [calendarConfig, setCalendarConfig] = useState<CalendarConfig>(DEFAULT_CALENDAR_CONFIG);
   const slotsRequestIdRef = useRef(0);
+  const selectedDateRef = useRef<Date | undefined>(undefined);
+  selectedDateRef.current = selectedDate;
+  const fetchAvailableSlotsRef = useRef<(d: Date) => void>(() => {});
 
   // Form fields
   const [customerName, setCustomerName] = useState("");
@@ -78,9 +90,37 @@ const Pedido = () => {
     }
   }, [user]);
 
+  const fetchOpenDays = useCallback(async () => {
+    try {
+      const config = await fetchCalendarConfig();
+      setCalendarConfig(config);
+    } catch (err) {
+      console.error("Error fetching calendar config:", err);
+    }
+  }, []);
+
   useEffect(() => {
     fetchServices();
-  }, []);
+    fetchOpenDays();
+
+    const syncAll = () => {
+      fetchOpenDays();
+      if (selectedDateRef.current) {
+        fetchAvailableSlotsRef.current(selectedDateRef.current);
+      }
+    };
+
+    const unsubscribeSchedule = subscribeScheduleChanges(syncAll);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") syncAll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      unsubscribeSchedule();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [fetchOpenDays]);
 
   useEffect(() => {
     if (selectedDate) {
@@ -103,7 +143,7 @@ const Pedido = () => {
 
   // Calculate total duration and required slots
   const totalDuration = selectedServices.reduce((sum, s) => sum + s.duration_minutes, 0);
-  const requiredSlots = Math.ceil(totalDuration / 30);
+  const requiredSlots = Math.ceil(totalDuration / 30) || 1;
 
   // Helper function to add minutes to a time string (HH:mm:ss)
   const addMinutesToTime = (timeStr: string, minutes: number): string => {
@@ -132,6 +172,7 @@ const Pedido = () => {
       }
     }
   };
+  fetchAvailableSlotsRef.current = fetchAvailableSlots;
 
   const validateForm = (): boolean => {
     const errors: { name?: string; whatsapp?: string } = {};
@@ -281,12 +322,7 @@ const Pedido = () => {
     }
   };
 
-  const disabledDays = (date: Date) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const dayOfWeek = getDay(date);
-    return date < today || dayOfWeek === 0; // Closed on Sundays
-  };
+  const disabledDays = (date: Date) => isCalendarDateDisabled(date, calendarConfig);
 
   if (success) {
     return (

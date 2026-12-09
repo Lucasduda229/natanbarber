@@ -19,7 +19,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchUpcomingSpecialDates, areAppointmentSlotsValid, fetchAvailableSlotsFromServer } from "@/lib/specialHours";
+import {
+  CalendarConfig,
+  DEFAULT_CALENDAR_CONFIG,
+  fetchCalendarConfig,
+  isCalendarDateDisabled,
+  subscribeScheduleChanges,
+  areAppointmentSlotsValid,
+  fetchAvailableSlotsFromServer,
+} from "@/lib/specialHours";
 import { useAuth } from "@/hooks/useAuth";
 import { generatePixPayload } from "@/lib/pix";
 import { QRCodeSVG } from "qrcode.react";
@@ -175,9 +183,7 @@ const Booking = () => {
   
   // Track usage per service for the current month
   const [serviceUsageThisMonth, setServiceUsageThisMonth] = useState<Record<string, number>>({});
-  const [openDays, setOpenDays] = useState<number[]>([1, 2, 3, 4, 5]); // dias com horários cadastrados
-  const [fullBlockedDates, setFullBlockedDates] = useState<string[]>([]);
-  const [specialDates, setSpecialDates] = useState<string[]>([]);
+  const [calendarConfig, setCalendarConfig] = useState<CalendarConfig>(DEFAULT_CALENDAR_CONFIG);
   
   const [customerName, setCustomerName] = useState("");
   const [customerWhatsApp, setCustomerWhatsApp] = useState("");
@@ -186,6 +192,9 @@ const Booking = () => {
   const stepContentRef = useRef<HTMLDivElement>(null);
   const prevStepRef = useRef(1);
   const slotsRequestIdRef = useRef(0);
+  const selectedDateRef = useRef<Date | undefined>(undefined);
+  selectedDateRef.current = selectedDate;
+  const fetchAvailableSlotsRef = useRef<(d: Date) => void>(() => {});
 
   // Animated step transition
   const animateStepTransition = useCallback((direction: "forward" | "backward") => {
@@ -369,30 +378,36 @@ const Booking = () => {
     if (selectedDate) {
       fetchAvailableSlots(selectedDate);
     }
-  }, [selectedDate, selectedServices]);
+  }, [selectedDate, selectedServices, usingSubscription]);
 
-  const fetchOpenDays = async () => {
-    const todayStr = format(new Date(), "yyyy-MM-dd");
-    const [{ data }, { data: fullBlocks }] = await Promise.all([
-      supabase
-        .from("time_slots")
-        .select("day_of_week")
-        .eq("is_blocked", false),
-      supabase
-        .from("blocked_dates")
-        .select("blocked_date")
-        .is("blocked_time", null)
-        .gte("blocked_date", todayStr),
-    ]);
-    if (data) {
-      const days = Array.from(new Set(data.map((r: any) => r.day_of_week as number)));
-      if (days.length) setOpenDays(days);
+  const fetchOpenDays = useCallback(async () => {
+    try {
+      const config = await fetchCalendarConfig();
+      setCalendarConfig(config);
+    } catch (err) {
+      console.error("Error fetching calendar config:", err);
     }
-    if (fullBlocks) {
-      setFullBlockedDates(fullBlocks.map((b: any) => b.blocked_date));
-    }
-    setSpecialDates(await fetchUpcomingSpecialDates(todayStr));
-  };
+  }, []);
+
+  useEffect(() => {
+    const syncAll = () => {
+      fetchOpenDays();
+      if (selectedDateRef.current) {
+        fetchAvailableSlotsRef.current(selectedDateRef.current);
+      }
+    };
+
+    const unsubscribeSchedule = subscribeScheduleChanges(syncAll);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") syncAll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      unsubscribeSchedule();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [fetchOpenDays]);
 
   const loadUserProfile = async () => {
     if (!user) return;
@@ -451,6 +466,8 @@ const Booking = () => {
       .select("*")
       .eq("user_id", user.id)
       .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     const findActivePackageByName = async (name: string) => {
@@ -718,6 +735,8 @@ const Booking = () => {
       .select("subscription_start_date, usage_reset_date")
       .eq("user_id", user.id)
       .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     const subscriptionStart = subscription?.subscription_start_date 
@@ -850,7 +869,7 @@ const Booking = () => {
 
   // Calculate total duration and required slots
   const totalDuration = getEffectiveDuration(selectedServices, usingSubscription);
-  const requiredSlots = Math.ceil(totalDuration / 30);
+  const requiredSlots = Math.ceil(totalDuration / 30) || 1;
 
   // Helper function to add minutes to a time string (HH:mm:ss)
   const addMinutesToTime = (timeStr: string, minutes: number): string => {
@@ -880,6 +899,7 @@ const Booking = () => {
       }
     }
   };
+  fetchAvailableSlotsRef.current = fetchAvailableSlots;
 
   const handleServiceSelect = (service: Service) => {
     // Deselecionar pacote se selecionar serviço avulso
@@ -1110,8 +1130,8 @@ const Booking = () => {
 
     const appointmentDate = format(selectedDate, "yyyy-MM-dd");
     
-    const totalDuration = selectedServices.reduce((sum, s) => sum + s.duration_minutes, 0);
-    const requiredSlots = Math.ceil(totalDuration / 30);
+    const totalDuration = getEffectiveDuration(selectedServices, usingSubscription);
+    const requiredSlots = Math.ceil(totalDuration / 30) || 1;
     
     const timesToCheck = [selectedTime];
     for (let i = 1; i < requiredSlots; i++) {
@@ -1329,8 +1349,10 @@ const Booking = () => {
     const appointmentDate = format(selectedDate, "yyyy-MM-dd");
     
     // Generate all time slots that will be occupied based on total duration
+    const effectiveTotalDuration = getEffectiveDuration(selectedServices, usingSubscription);
+    const effectiveRequiredSlots = Math.ceil(effectiveTotalDuration / 30) || 1;
     const timesToCheck = [selectedTime];
-    for (let i = 1; i < requiredSlots; i++) {
+    for (let i = 1; i < effectiveRequiredSlots; i++) {
       timesToCheck.push(addMinutesToTime(selectedTime, i * 30));
     }
 
@@ -1499,27 +1521,9 @@ const Booking = () => {
     }
   };
 
-  // Disable days: past, dias fechados (não cadastrados em time_slots), Sábado para assinantes
-  const disabledDays = (date: Date) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const dayOfWeek = getDay(date);
-
-    if (date < today) return true;
-
-    // Bloquear dias que não estão configurados como abertos
-    // (exceto se houver horário especial cadastrado para a data)
-    const hasSpecial = specialDates.includes(format(date, "yyyy-MM-dd"));
-    if (!openDays.includes(dayOfWeek) && !hasSpecial) return true;
-
-    // Bloquear datas com dia inteiro bloqueado pelo admin
-    if (fullBlockedDates.includes(format(date, "yyyy-MM-dd"))) return true;
-
-    // Assinantes não podem agendar no sábado
-    if (usingSubscription && dayOfWeek === 6) return true;
-
-    return false;
-  };
+  // Disable days: past, dias fechados (ou bloqueados dia inteiro), Sábado para assinantes
+  const disabledDays = (date: Date) =>
+    isCalendarDateDisabled(date, calendarConfig, { isSubscriber: usingSubscription });
 
   // Count how many subscription bookings fall in the same week as the given date
   const getBookingsInWeek = (date: Date): number => {
