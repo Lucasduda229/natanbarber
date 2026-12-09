@@ -35,27 +35,21 @@ export function PWAUpdatePrompt() {
       // Checagem periódica a cada 30 segundos
       const intervalId = setInterval(() => {
         r.update().catch(() => {});
-        checkServerVersion().then(({ hasUpdate }) => {
-          if (hasUpdate) setShowBanner(true);
-        });
+        checkAndApplyUpdate();
       }, 30 * 1000);
 
       // Checagem ao retornar para a tela/app (mobile resume)
       const onVisibilityChange = () => {
         if (document.visibilityState === "visible") {
           r.update().catch(() => {});
-          checkServerVersion().then(({ hasUpdate }) => {
-            if (hasUpdate) setShowBanner(true);
-          });
+          checkAndApplyUpdate();
         }
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
 
       const onFocus = () => {
         r.update().catch(() => {});
-        checkServerVersion().then(({ hasUpdate }) => {
-          if (hasUpdate) setShowBanner(true);
-        });
+        checkAndApplyUpdate();
       };
       window.addEventListener("focus", onFocus);
 
@@ -70,49 +64,45 @@ export function PWAUpdatePrompt() {
     },
   });
 
+  const checkAndApplyUpdate = useCallback(async () => {
+    const { hasUpdate, serverVersion } = await checkServerVersion();
+    if (!hasUpdate) return;
+
+    console.log("[PWA] Nova versão detectada via version.json!");
+    const alreadyTried = serverVersion && sessionStorage.getItem("pwa_auto_updated_to") === serverVersion;
+    if (serverVersion && !alreadyTried) {
+      sessionStorage.setItem("pwa_auto_updated_to", serverVersion);
+      setIsUpdating(true);
+      try {
+        updateServiceWorker(true);
+      } catch {
+        // continua com limpeza e reload
+      }
+      await forceAppUpdate({ notify: false });
+      return;
+    }
+    setShowBanner(true);
+  }, [updateServiceWorker]);
+
   // Checagem ativa logo na inicialização
   useEffect(() => {
     cleanupRogueServiceWorkers();
+    checkAndApplyUpdate();
 
-    const initialCheck = async () => {
-      const { hasUpdate, serverVersion } = await checkServerVersion();
-      if (hasUpdate) {
-        console.log("[PWA] Nova versão detectada via version.json!");
-        const alreadyTried = serverVersion && sessionStorage.getItem("pwa_auto_updated_to") === serverVersion;
-        if (serverVersion && !alreadyTried) {
-          sessionStorage.setItem("pwa_auto_updated_to", serverVersion);
-          setIsUpdating(true);
-          try {
-            updateServiceWorker(true);
-          } catch {
-            // continua com limpeza e reload
-          }
-          await forceAppUpdate({ notify: false });
-          return;
-        }
-        setShowBanner(true);
-      }
-    };
-
-    initialCheck();
-
-    // Timer secundário de polling leve para version.json
-    checkTimerRef.current = setInterval(async () => {
-      const { hasUpdate } = await checkServerVersion();
-      if (hasUpdate) setShowBanner(true);
-    }, 45 * 1000);
+    checkTimerRef.current = setInterval(checkAndApplyUpdate, 45 * 1000);
     return () => {
       if (checkTimerRef.current) clearInterval(checkTimerRef.current);
     };
-  }, [updateServiceWorker]);
+  }, [checkAndApplyUpdate]);
 
   // Quando o VitePWA detectar nova versão no SW
   useEffect(() => {
     if (needRefresh) {
       console.log("[PWA] needRefresh detectado pelo Service Worker.");
+      checkAndApplyUpdate();
       setShowBanner(true);
     }
-  }, [needRefresh]);
+  }, [needRefresh, checkAndApplyUpdate]);
 
   // Quando o usuário clica em Atualizar
   const handleUpdate = useCallback(async () => {
@@ -130,16 +120,21 @@ export function PWAUpdatePrompt() {
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
 
+    let hadController = Boolean(navigator.serviceWorker.controller);
     const handleControllerChange = () => {
       console.log("[PWA] controllerchange detectado!");
-      setShowBanner(true);
+      if (hadController) {
+        checkAndApplyUpdate();
+        setShowBanner(true);
+      }
+      hadController = true;
     };
 
     navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
     return () => {
       navigator.serviceWorker.removeEventListener("controllerchange", handleControllerChange);
     };
-  }, []);
+  }, [checkAndApplyUpdate]);
 
   if (!showBanner) return null;
 

@@ -6,7 +6,48 @@ self.addEventListener('install', function() {
 });
 
 self.addEventListener('activate', function(event) {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil((async function() {
+    var shouldReloadClients = false;
+
+    if ('caches' in self) {
+      try {
+        var keys = await caches.keys();
+        var keep = { 'image-cache': true, 'font-cache': true };
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          if (!keep[k]) {
+            if (
+              k.indexOf('natanbarber') !== -1 ||
+              k.indexOf('precache') !== -1 ||
+              k.indexOf('html') !== -1
+            ) {
+              shouldReloadClients = true;
+            }
+            await caches.delete(k).catch(function() {});
+          }
+        }
+      } catch (e) {}
+    }
+
+    await self.clients.claim();
+
+    if (shouldReloadClients) {
+      try {
+        var clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (var j = 0; j < clientList.length; j++) {
+          var client = clientList[j];
+          try {
+            client.postMessage({ type: 'SW_FORCE_RELOAD' });
+          } catch (e) {}
+          if ('navigate' in client && client.url) {
+            try {
+              await client.navigate(client.url);
+            } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    }
+  })());
 });
 
 self.addEventListener('push', function(event) {

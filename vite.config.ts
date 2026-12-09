@@ -11,6 +11,12 @@ const BUILD_VERSION = `v${BUILD_TIME}`;
 function versionFilePlugin(version: string) {
   return {
     name: "version-file-plugin",
+    transformIndexHtml(html: string) {
+      return html.replace(
+        "<!--APP_VERSION_META-->",
+        `<meta name="app-version" content="${version}" />`
+      );
+    },
     generateBundle() {
       this.emitFile({
         type: "asset",
@@ -44,7 +50,7 @@ export default defineConfig(({ mode }) => ({
     mode === "development" && componentTagger(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.ico", "apple-touch-icon.png", "pwa-192x192.png", "pwa-512x512.png"],
+      includeAssets: [],
       manifest: {
         name: "Natan Barbershop",
         short_name: "Natan Barber",
@@ -79,20 +85,14 @@ export default defineConfig(({ mode }) => ({
         skipWaiting: true,
         clientsClaim: true,
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // 10 MB
-        // ID dinâmico gerado a cada build — invalida caches antigos automaticamente
-        cacheId: `natanbarber-${BUILD_VERSION}`,
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
+        // Sem precache de HTML/JS/CSS: evita que o SW sirva versões antigas presas no celular
+        globPatterns: [],
         cleanupOutdatedCaches: true,
-        navigateFallback: "index.html",
-        navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
+        navigateFallback: undefined,
         runtimeCaching: [
           {
             urlPattern: ({ request }) => request.mode === "navigate",
-            handler: "NetworkFirst",
-            options: {
-              cacheName: "html-cache",
-              networkTimeoutSeconds: 3,
-            },
+            handler: "NetworkOnly",
           },
           {
             urlPattern: /\/version\.json.*/i,

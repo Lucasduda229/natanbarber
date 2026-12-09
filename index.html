@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--APP_VERSION_META-->
     <title>Natan Barber</title>
     <meta name="description" content="Barbearia Natan">
     <meta name="author" content="Natan Barbershop" />
@@ -36,9 +37,93 @@
     <meta property="og:description" content="Barbearia Natan">
     <meta name="twitter:description" content="Barbearia Natan">
 
-    <!-- Auto-recuperação contra tela preta (falha de chunk / cache legado de SW) -->
+    <!-- Auto-recuperação contra tela preta e cache antigo de PWA/navegador -->
     <script>
       (function() {
+        var reloading = false;
+        function forceHardReload(targetVersion) {
+          if (reloading) return;
+          if (targetVersion && sessionStorage.getItem('pwa_auto_updated_to') === targetVersion) return;
+          if (targetVersion) sessionStorage.setItem('pwa_auto_updated_to', targetVersion);
+          reloading = true;
+          var cleanCaches = ('caches' in window)
+            ? caches.keys().then(function(keys) {
+                return Promise.all(keys.map(function(k) {
+                  return (k === 'image-cache' || k === 'font-cache') ? Promise.resolve() : caches.delete(k);
+                }));
+              }).catch(function() {})
+            : Promise.resolve();
+          cleanCaches.finally(function() {
+            try {
+              var url = new URL(window.location.href);
+              url.searchParams.set('app_updated', Date.now().toString());
+              window.location.replace(url.toString());
+            } catch (e) {
+              window.location.reload();
+            }
+          });
+        }
+
+        function checkBuildVersion() {
+          var meta = document.querySelector('meta[name="app-version"]');
+          var localVer = meta && meta.getAttribute('content');
+          if (!localVer || localVer.indexOf('APP_VERSION') !== -1) return;
+          fetch('/version.json?_t=' + Date.now(), {
+            cache: 'no-store',
+            headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+          })
+            .then(function(res) { return res.ok ? res.json() : null; })
+            .then(function(data) {
+              if (data && typeof data.version === 'string' && data.version !== localVer) {
+                forceHardReload(data.version);
+              }
+            })
+            .catch(function() {});
+        }
+
+        function checkServiceWorkerUpdates() {
+          if (!('serviceWorker' in navigator)) return;
+          navigator.serviceWorker.getRegistrations().then(function(regs) {
+            regs.forEach(function(reg) {
+              if (reg.active && reg.active.scriptURL && reg.active.scriptURL.indexOf('sw-push.js') !== -1) {
+                reg.unregister().catch(function() {});
+              } else {
+                reg.update().catch(function() {});
+              }
+            });
+          }).catch(function() {});
+        }
+
+        if ('serviceWorker' in navigator) {
+          var hadController = !!navigator.serviceWorker.controller;
+          navigator.serviceWorker.addEventListener('controllerchange', function() {
+            if (hadController) {
+              forceHardReload('sw-' + Date.now());
+            }
+            hadController = true;
+          });
+          navigator.serviceWorker.addEventListener('message', function(ev) {
+            if (ev.data && ev.data.type === 'SW_FORCE_RELOAD') {
+              forceHardReload('sw-msg-' + Date.now());
+            }
+          });
+        }
+
+        checkBuildVersion();
+        checkServiceWorkerUpdates();
+
+        window.addEventListener('pageshow', function(e) {
+          checkBuildVersion();
+          checkServiceWorkerUpdates();
+          if (e.persisted) forceHardReload();
+        });
+        document.addEventListener('visibilitychange', function() {
+          if (document.visibilityState === 'visible') {
+            checkBuildVersion();
+            checkServiceWorkerUpdates();
+          }
+        });
+
         window.addEventListener('error', function(event) {
           var target = event.target;
           if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
