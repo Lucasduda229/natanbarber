@@ -82,8 +82,18 @@ const OperatingHoursEditor = () => {
     }
   };
 
-  const generateTimeSlots = (startTime: string, endTime: string): string[] => {
+  // Fim "00:00" (meia-noite) = último slot às 23:30. Outros fins antes do início não são suportados na grade semanal.
+  const normalizeEndTime = (startTime: string, endTime: string): string | null => {
+    if (!startTime || !endTime) return null;
+    if (endTime > startTime) return endTime;
+    if (endTime === "00:00") return "23:30";
+    return null;
+  };
+
+  const generateTimeSlots = (startTime: string, rawEndTime: string): string[] => {
     const slots: string[] = [];
+    const endTime = normalizeEndTime(startTime, rawEndTime);
+    if (!endTime) return slots;
     const [startHour, startMin] = startTime.split(":").map(Number);
     const [endHour, endMin] = endTime.split(":").map(Number);
     
@@ -109,6 +119,17 @@ const OperatingHoursEditor = () => {
   };
 
   const handleSave = async () => {
+    // Evita salvar um dia "aberto" que não gera nenhum horário (ele voltaria como Fechado ao recarregar)
+    const invalidDay = schedule.find(
+      (day) => day.isOpen && generateTimeSlots(day.startTime, day.endTime).length === 0
+    );
+    if (invalidDay) {
+      toast.error(
+        `${invalidDay.dayName}: o horário final precisa ser depois do inicial (use 00:00 para ir até meia-noite). Para passar da meia-noite, use Horários Especiais.`
+      );
+      return;
+    }
+
     setSaving(true);
     try {
       // Delete all existing time slots
