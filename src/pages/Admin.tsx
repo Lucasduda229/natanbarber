@@ -331,6 +331,7 @@ const Admin = () => {
   const [renamingAppointment, setRenamingAppointment] = useState<Appointment | null>(null);
   const [renameClientName, setRenameClientName] = useState<string>("");
   const [savingClientName, setSavingClientName] = useState(false);
+  const [appointmentToCancel, setAppointmentToCancel] = useState<Appointment | null>(null);
   const [activeTab, setActiveTab] = useState<string>(() => {
     return localStorage.getItem("adminActiveTab") || "appointments";
   });
@@ -2625,7 +2626,13 @@ const Admin = () => {
 
                           <Select
                             value={appointment.status}
-                            onValueChange={(value) => updateAppointmentStatus(appointment.id, value)}
+                            onValueChange={(value) => {
+                              if (value === "cancelled") {
+                                setAppointmentToCancel(appointment);
+                                return;
+                              }
+                              updateAppointmentStatus(appointment.id, value);
+                            }}
                           >
                             <SelectTrigger className="w-[110px] sm:w-32 h-7 sm:h-8 bg-card/60 text-xs sm:text-sm">
                               <SelectValue placeholder="Status" />
@@ -3282,6 +3289,10 @@ const Admin = () => {
                   <Select
                     value={selectedCompletedAppointment.status}
                     onValueChange={async (value) => {
+                      if (value === "cancelled") {
+                        setAppointmentToCancel(selectedCompletedAppointment);
+                        return;
+                      }
                       await updateAppointmentStatus(selectedCompletedAppointment.id, value);
                       setSelectedCompletedAppointment(prev => prev ? { ...prev, status: value } : null);
                     }}
@@ -3365,6 +3376,38 @@ const Admin = () => {
           })()}
         </DialogContent>
       </Dialog>
+
+      {/* Confirmação antes de cancelar um agendamento */}
+      <AlertDialog
+        open={!!appointmentToCancel}
+        onOpenChange={(open) => {
+          if (!open) setAppointmentToCancel(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cancelar Agendamento?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {appointmentToCancel &&
+                `Tem certeza que deseja cancelar o agendamento de ${getClientDisplayInfo(appointmentToCancel).name} em ${format(parseISO(appointmentToCancel.appointment_date), "dd/MM/yyyy")} às ${appointmentToCancel.appointment_time.slice(0, 5)}? O cliente será notificado.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogAction
+              onClick={async () => {
+                if (!appointmentToCancel) return;
+                const { id } = appointmentToCancel;
+                await updateAppointmentStatus(id, "cancelled");
+                setSelectedCompletedAppointment(prev => prev && prev.id === id ? { ...prev, status: "cancelled" } : prev);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Sim, cancelar
+            </AlertDialogAction>
+            <AlertDialogCancel>Voltar</AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Dialog para editar nome do cliente em agendamento */}
       <Dialog
