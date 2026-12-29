@@ -104,6 +104,10 @@ interface PaymentOrder {
   } | null;
 }
 
+/** Paid orders: "confirmed" by the admin, or "approved" (months adjusted manually by the admin). */
+const isPaidOrder = (order: PaymentOrder): boolean =>
+  order.payment_status === "confirmed" || order.payment_status === "approved";
+
 /** Parses YYYY-MM-DD as local date (avoids UTC midnight shifting -1 day in BRT). */
 const parseDateSafe = (dateStr: string): Date => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
@@ -760,12 +764,6 @@ const VIPPackagesManager = () => {
         .eq("id", order.id);
       if (error) throw error;
 
-      // Also deactivate subscription if exists
-      await supabase
-        .from("subscription_progress")
-        .update({ is_active: false })
-        .eq("user_id", order.user_id);
-
       setOrders(prev => prev.filter(o => o.id !== order.id));
       toast.success("Pedido excluído");
     } catch (error) {
@@ -1138,10 +1136,10 @@ const VIPPackagesManager = () => {
           {/* Summary Stats */}
           {(() => {
             const pendingCount = orders.filter(o => o.payment_status === 'pending').length;
-            const confirmedCount = orders.filter(o => o.payment_status === 'confirmed').length;
+            const confirmedCount = orders.filter(isPaidOrder).length;
             const renewalCount = orders.filter(o => o.notes?.includes('Renovação')).length;
             const purchaseCount = orders.filter(o => !o.notes?.includes('Renovação')).length;
-            const totalRevenue = orders.filter(o => o.payment_status === 'confirmed').reduce((sum, o) => sum + o.amount, 0);
+            const totalRevenue = orders.filter(isPaidOrder).reduce((sum, o) => sum + o.amount, 0);
 
             return (
               <>
@@ -1214,7 +1212,7 @@ const VIPPackagesManager = () => {
             if (orderFilter === "pending") {
               filteredOrders = filteredOrders.filter(o => o.payment_status === 'pending');
             } else if (orderFilter === "confirmed") {
-              filteredOrders = filteredOrders.filter(o => o.payment_status === 'confirmed');
+              filteredOrders = filteredOrders.filter(isPaidOrder);
             } else if (orderFilter === "renewal") {
               filteredOrders = filteredOrders.filter(o => o.notes?.includes('Renovação'));
             } else if (orderFilter === "purchase") {

@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { format, parseISO, subDays, subYears, isAfter, isBefore, isEqual } from "date-fns";
+import { useState, useMemo, useCallback } from "react";
+import { format, parseISO, subDays, startOfDay, endOfDay, isAfter, isBefore } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { cn } from "@/lib/utils";
 import {
@@ -32,12 +32,27 @@ interface Appointment {
   payment_status: string;
   payment_method: string | null;
   notes: string | null;
+  used_referral_redemption_id?: string | null;
+  used_store_redemption_id?: string | null;
   profiles: {
     full_name: string | null;
     phone: string | null;
   } | null;
   services: AppointmentService[];
 }
+
+const RECEIVED_LABELS: Record<string, string> = {
+  paid_pix: 'PIX',
+  paid_cash: 'Dinheiro',
+  paid_card: 'Cartão',
+  paid_reception: 'Recepção',
+  paid: 'Pago',
+};
+
+const isReceived = (a: Appointment): boolean =>
+  a.payment_status === 'paid'
+    ? a.status === 'completed' || a.payment_method === 'subscription'
+    : a.payment_status in RECEIVED_LABELS;
 
 interface RevenueAdjustment {
   id: string;
@@ -65,6 +80,7 @@ interface PackagePayment {
 
 interface FinancialReportProps {
   appointments: Appointment[];
+  loading: boolean;
   packagePayments: PackagePayment[];
   revenueAdjustments: RevenueAdjustment[];
   cashClosingDay: number;
@@ -73,8 +89,7 @@ interface FinancialReportProps {
   setReportStartDate: (date: Date | undefined) => void;
   setReportEndDate: (date: Date | undefined) => void;
   getAdjustedValue: (appointmentId: string, originalValue: number) => number;
-  getServicesTotal: (services: AppointmentService[], notes?: string | null, isReward?: boolean, time?: string | null, date?: string | null) => number;
-  getServicesTotalForRevenue: (services: AppointmentService[], paymentMethod: string | null, notes?: string | null, time?: string | null, date?: string | null) => number;
+  getAppointmentRevenue: (appointment: Appointment) => number;
   getServicesNames: (services: AppointmentService[]) => string;
   saveRevenueAdjustment: (appointmentId: string, originalValue: number, adjustedValue: number) => void;
   deletePackagePayment: (paymentId: string, packageName: string) => void;
@@ -91,6 +106,7 @@ interface FinancialReportProps {
 
 const FinancialReport = ({
   appointments,
+  loading,
   packagePayments,
   revenueAdjustments,
   cashClosingDay,
@@ -99,8 +115,7 @@ const FinancialReport = ({
   setReportStartDate,
   setReportEndDate,
   getAdjustedValue,
-  getServicesTotal,
-  getServicesTotalForRevenue,
+  getAppointmentRevenue,
   getServicesNames,
   saveRevenueAdjustment,
   deletePackagePayment,
@@ -122,50 +137,46 @@ const FinancialReport = ({
   const [showAllTransactions, setShowAllTransactions] = useState(false);
   const [showAllSubscriptions, setShowAllSubscriptions] = useState(false);
 
-  // Filtered appointments by date range
-  const filteredReportAppointments = useMemo(() => {
-    if (!reportStartDate || !reportEndDate) return appointments;
-    return appointments.filter(a => {
-      const appointmentDate = parseISO(a.appointment_date);
-      const afterStart = isAfter(appointmentDate, reportStartDate) || isEqual(appointmentDate, reportStartDate);
-      const beforeEnd = isBefore(appointmentDate, reportEndDate) || isEqual(appointmentDate, reportEndDate);
-      return afterStart && beforeEnd;
-    });
-  }, [appointments, reportStartDate, reportEndDate]);
+  // Whole days: the first and the last day of the period are included
+  const isInPeriod = useCallback((date: string) => {
+    const day = parseISO(date);
+    if (reportStartDate && isBefore(day, startOfDay(reportStartDate))) return false;
+    if (reportEndDate && isAfter(day, endOfDay(reportEndDate))) return false;
+    return true;
+  }, [reportStartDate, reportEndDate]);
+
+  const filteredReportAppointments = useMemo(
+    () => appointments.filter(a => isInPeriod(a.appointment_date)),
+    [appointments, isInPeriod]
+  );
+
+  const getReceivedValue = useCallback(
+    (a: Appointment) => a.payment_method === 'subscription' ? 0 : getAdjustedValue(a.id, getAppointmentRevenue(a)),
+    [getAdjustedValue, getAppointmentRevenue]
+  );
 
   // Calculated totals
   const totals = useMemo(() => {
-    const pixTotal = filteredReportAppointments
-      .filter(a => a.payment_status === 'paid_pix' && a.payment_method !== 'subscription')
-      .reduce((sum, a) => sum + getAdjustedValue(a.id, getServicesTotalForRevenue(a.services, a.payment_method, a.notes, a.appointment_time, a.appointment_date)), 0);
-    const cashTotal = filteredReportAppointments
-      .filter(a => a.payment_status === 'paid_cash' && a.payment_method !== 'subscription')
-      .reduce((sum, a) => sum + getAdjustedValue(a.id, getServicesTotalForRevenue(a.services, a.payment_method, a.notes, a.appointment_time, a.appointment_date)), 0);
-    const cardTotal = filteredReportAppointments
-      .filter(a => a.payment_status === 'paid_card' && a.payment_method !== 'subscription')
-      .reduce((sum, a) => sum + getAdjustedValue(a.id, getServicesTotalForRevenue(a.services, a.payment_method, a.notes, a.appointment_time, a.appointment_date)), 0);
-    const receptionTotal = filteredReportAppointments
-      .filter(a => a.payment_status === 'paid_reception' && a.payment_method !== 'subscription')
-      .reduce((sum, a) => sum + getAdjustedValue(a.id, getServicesTotalForRevenue(a.services, a.payment_method, a.notes, a.appointment_time, a.appointment_date)), 0);
-    const pendingTotal = filteredReportAppointments
-      .filter(a => a.payment_status === 'pending' && a.payment_method !== 'subscription' && a.status !== 'cancelled')
-      .reduce((sum, a) => sum + getAdjustedValue(a.id, getServicesTotalForRevenue(a.services, a.payment_method, a.notes, a.appointment_time, a.appointment_date)), 0);
-    const received = pixTotal + cashTotal + cardTotal + receptionTotal;
+    const sumOf = (list: Appointment[]) => list.reduce((sum, a) => sum + getReceivedValue(a), 0);
+    const sumByStatus = (status: string) => sumOf(filteredReportAppointments.filter(a => a.payment_status === status));
+
+    const pixTotal = sumByStatus('paid_pix');
+    const cashTotal = sumByStatus('paid_cash');
+    const cardTotal = sumByStatus('paid_card');
+    const receptionTotal = sumByStatus('paid_reception');
+    // Completed without a payment method (e.g. automatically)
+    const unspecifiedTotal = sumOf(filteredReportAppointments.filter(a => a.payment_status === 'paid' && a.status === 'completed'));
+    const pendingTotal = sumOf(filteredReportAppointments.filter(a => a.payment_status === 'pending' && a.status !== 'cancelled'));
+    const received = pixTotal + cashTotal + cardTotal + receptionTotal + unspecifiedTotal;
 
     // Package payments
-    const filteredPP = packagePayments.filter(p => {
-      if (!reportStartDate || !reportEndDate) return true;
-      const paymentDate = parseISO(p.payment_date);
-      const afterStart = isAfter(paymentDate, reportStartDate) || isEqual(paymentDate, reportStartDate);
-      const beforeEnd = isBefore(paymentDate, reportEndDate) || isEqual(paymentDate, reportEndDate);
-      return afterStart && beforeEnd;
-    });
+    const filteredPP = packagePayments.filter(p => isInPeriod(p.payment_date));
     const packageTotal = filteredPP
       .filter(p => p.payment_status && p.payment_status !== 'pending')
       .reduce((sum, p) => sum + (p.amount || 0), 0);
 
-    return { pixTotal, cashTotal, cardTotal, receptionTotal, pendingTotal, received, packageTotal, filteredPP };
-  }, [filteredReportAppointments, packagePayments, reportStartDate, reportEndDate, getAdjustedValue, getServicesTotalForRevenue]);
+    return { pixTotal, cashTotal, cardTotal, receptionTotal, unspecifiedTotal, pendingTotal, received, packageTotal, filteredPP };
+  }, [filteredReportAppointments, packagePayments, isInPeriod, getReceivedValue]);
 
   const grandTotal = totals.received + totals.packageTotal;
 
@@ -179,11 +190,11 @@ const FinancialReport = ({
         setReportEndDate(now);
         break;
       case "7dias":
-        setReportStartDate(subDays(now, 7));
+        setReportStartDate(subDays(now, 6));
         setReportEndDate(now);
         break;
       case "30dias":
-        setReportStartDate(subDays(now, 30));
+        setReportStartDate(subDays(now, 29));
         setReportEndDate(now);
         break;
       case "fechamento": {
@@ -199,17 +210,10 @@ const FinancialReport = ({
         }
         break;
       }
-      case "todo": {
-        const earliestDate = appointments.length > 0
-          ? appointments.reduce((earliest, a) => {
-              const date = parseISO(a.appointment_date);
-              return date < earliest ? date : earliest;
-            }, parseISO(appointments[0].appointment_date))
-          : subYears(now, 1);
-        setReportStartDate(earliestDate);
+      case "todo":
+        setReportStartDate(undefined);
         setReportEndDate(now);
         break;
-      }
     }
   };
 
@@ -237,16 +241,16 @@ const FinancialReport = ({
 
   const subscriptionTotalFiltered = filteredSubscriptionPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
 
+  const paidAppointments = filteredReportAppointments
+    .filter(isReceived)
+    .sort((a, b) => new Date(b.appointment_date).getTime() - new Date(a.appointment_date).getTime());
+
+  const periodLabel = `${reportStartDate ? format(reportStartDate, "dd/MM/yyyy") : 'Início'} a ${format(reportEndDate || new Date(), "dd/MM/yyyy")}`;
+
   // Export PDF
   const exportPDF = () => {
     import('jspdf').then(({ jsPDF }) => {
       const doc = new jsPDF();
-      const paidAppointments = filteredReportAppointments.filter(a =>
-        a.payment_status === 'paid_pix' || a.payment_status === 'paid_cash' || a.payment_status === 'paid_card' || a.payment_status === 'paid'
-      );
-      const periodLabel = reportStartDate && reportEndDate
-        ? `${format(reportStartDate, "dd/MM/yyyy")} a ${format(reportEndDate, "dd/MM/yyyy")}`
-        : 'Período selecionado';
 
       doc.setFontSize(20);
       doc.setTextColor(218, 165, 32);
@@ -265,7 +269,9 @@ const FinancialReport = ({
       let yPos = 65;
       doc.text(`PIX: R$ ${totals.pixTotal.toFixed(2)}`, 25, yPos); yPos += 8;
       doc.text(`Dinheiro: R$ ${totals.cashTotal.toFixed(2)}`, 25, yPos); yPos += 8;
-      doc.text(`Cartão: R$ ${totals.cardTotal.toFixed(2)}`, 25, yPos); yPos += 10;
+      doc.text(`Cartão: R$ ${totals.cardTotal.toFixed(2)}`, 25, yPos); yPos += 8;
+      doc.text(`Recepção: R$ ${totals.receptionTotal.toFixed(2)}`, 25, yPos); yPos += 8;
+      doc.text(`Sem forma definida: R$ ${totals.unspecifiedTotal.toFixed(2)}`, 25, yPos); yPos += 10;
       doc.setFontSize(12);
       doc.setTextColor(218, 165, 32);
       doc.text(`Total Recebido: R$ ${totals.received.toFixed(2)}`, 25, yPos);
@@ -289,9 +295,8 @@ const FinancialReport = ({
       paidAppointments.slice(0, 30).forEach(a => {
         yPos += 7;
         if (yPos > 270) { doc.addPage(); yPos = 20; }
-        const isSubscription = a.payment_method === 'subscription';
-        const value = isSubscription ? 0 : getAdjustedValue(a.id, getServicesTotal(a.services, a.notes, undefined, a.appointment_time, a.appointment_date));
-        const paymentLabel = a.payment_status === 'paid_pix' ? 'PIX' : a.payment_status === 'paid_cash' ? 'Dinheiro' : a.payment_status === 'paid_card' ? 'Cartão' : 'Pago';
+        const value = getReceivedValue(a);
+        const paymentLabel = RECEIVED_LABELS[a.payment_status];
         doc.text(format(parseISO(a.appointment_date), "dd/MM/yy"), 20, yPos);
         doc.text(getAppointmentClientInfo(a).name.substring(0, 20), 45, yPos);
         doc.text(getServicesNames(a.services).substring(0, 25), 95, yPos);
@@ -311,12 +316,6 @@ const FinancialReport = ({
   // Export Excel
   const exportExcel = () => {
     import('xlsx').then((XLSX) => {
-      const paidAppointments = filteredReportAppointments.filter(a =>
-        a.payment_status === 'paid_pix' || a.payment_status === 'paid_cash' || a.payment_status === 'paid_card' || a.payment_status === 'paid'
-      );
-      const periodLabel = reportStartDate && reportEndDate
-        ? `${format(reportStartDate, "dd/MM/yyyy")} a ${format(reportEndDate, "dd/MM/yyyy")}`
-        : 'Período selecionado';
       const summaryData = [
         ['Relatório Financeiro - Natan Barber'],
         [`Período: ${periodLabel}`],
@@ -326,6 +325,8 @@ const FinancialReport = ({
         ['PIX', `R$ ${totals.pixTotal.toFixed(2)}`],
         ['Dinheiro', `R$ ${totals.cashTotal.toFixed(2)}`],
         ['Cartão', `R$ ${totals.cardTotal.toFixed(2)}`],
+        ['Recepção', `R$ ${totals.receptionTotal.toFixed(2)}`],
+        ['Sem forma definida', `R$ ${totals.unspecifiedTotal.toFixed(2)}`],
         ['Total Recebido', `R$ ${totals.received.toFixed(2)}`],
         [],
         ['Aguardando Pagamento', `R$ ${totals.pendingTotal.toFixed(2)}`],
@@ -334,9 +335,9 @@ const FinancialReport = ({
         ['Data', 'Horário', 'Cliente', 'Serviço', 'Valor Original', 'Valor Ajustado', 'Pagamento', 'Tipo'],
         ...paidAppointments.map(a => {
           const isSubscription = a.payment_method === 'subscription';
-          const originalValue = isSubscription ? 0 : getServicesTotal(a.services, a.notes, undefined, a.appointment_time, a.appointment_date);
-          const adjustedValue = isSubscription ? 0 : getAdjustedValue(a.id, originalValue);
-          const paymentLabel = a.payment_status === 'paid_pix' ? 'PIX' : a.payment_status === 'paid_cash' ? 'Dinheiro' : a.payment_status === 'paid_card' ? 'Cartão' : 'Pago';
+          const originalValue = getAppointmentRevenue(a);
+          const adjustedValue = getReceivedValue(a);
+          const paymentLabel = RECEIVED_LABELS[a.payment_status];
           return [
             format(parseISO(a.appointment_date), "dd/MM/yyyy"),
             a.appointment_time.slice(0, 5),
@@ -360,10 +361,6 @@ const FinancialReport = ({
       toast.success("Excel exportado!");
     });
   };
-
-  const paidAppointments = filteredReportAppointments
-    .filter(a => a.payment_status === 'paid_pix' || a.payment_status === 'paid_cash' || a.payment_status === 'paid_card' || a.payment_status === 'paid_reception' || a.payment_status === 'paid')
-    .sort((a, b) => new Date(b.appointment_date).getTime() - new Date(a.appointment_date).getTime());
 
   const visibleTransactions = showAllTransactions ? paidAppointments : paidAppointments.slice(0, 10);
   const visibleSubscriptions = showAllSubscriptions ? filteredSubscriptionPayments : filteredSubscriptionPayments.slice(0, 8);
@@ -470,7 +467,7 @@ const FinancialReport = ({
             </PopoverContent>
           </Popover>
           <Badge variant="secondary" className="text-[10px] ml-auto">
-            {filteredReportAppointments.length} agend.
+            {loading ? "Carregando..." : `${filteredReportAppointments.length} agend.`}
           </Badge>
         </div>
       </CardHeader>
@@ -581,6 +578,13 @@ const FinancialReport = ({
           </div>
         </div>
 
+        {(totals.receptionTotal > 0 || totals.unspecifiedTotal > 0) && (
+          <p className="text-xs text-muted-foreground flex flex-wrap gap-x-4 gap-y-1">
+            <span>Recepção: <strong className="text-foreground">R$ {totals.receptionTotal.toFixed(2)}</strong></span>
+            <span>Sem forma definida: <strong className="text-foreground">R$ {totals.unspecifiedTotal.toFixed(2)}</strong></span>
+          </p>
+        )}
+
         {/* ========== CHARTS - Collapsible ========== */}
         <button
           onClick={() => setShowCharts(!showCharts)}
@@ -603,7 +607,8 @@ const FinancialReport = ({
                   if (total === 0) return null;
                   const pixPercent = Math.round((totals.pixTotal / total) * 100);
                   const cashPercent = Math.round((totals.cashTotal / total) * 100);
-                  const cardPercent = 100 - pixPercent - cashPercent;
+                  const cardPercent = Math.round((totals.cardTotal / total) * 100);
+                  const otherPercent = Math.max(0, 100 - pixPercent - cashPercent - cardPercent);
                   return (
                     <div className="flex items-center gap-5">
                       <div className="relative w-24 h-24 sm:w-28 sm:h-28 flex-shrink-0">
@@ -633,6 +638,12 @@ const FinancialReport = ({
                           <div className="w-2.5 h-2.5 rounded-full bg-blue-500" />
                           <span>Cartão <span className="text-muted-foreground">({cardPercent}%)</span></span>
                         </div>
+                        {totals.receptionTotal + totals.unspecifiedTotal > 0 && (
+                          <div className="flex items-center gap-2">
+                            <div className="w-2.5 h-2.5 rounded-full bg-muted-foreground/40" />
+                            <span>Outros <span className="text-muted-foreground">({otherPercent}%)</span></span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -693,9 +704,8 @@ const FinancialReport = ({
           ) : (
             <div className="space-y-1.5">
               {visibleTransactions.map((appointment) => {
-                const isSubscription = appointment.payment_method === 'subscription';
-                const originalValue = isSubscription ? 0 : getServicesTotal(appointment.services, appointment.notes, undefined, appointment.appointment_time, appointment.appointment_date);
-                const adjustedValue = isSubscription ? 0 : getAdjustedValue(appointment.id, originalValue);
+                const originalValue = getAppointmentRevenue(appointment);
+                const adjustedValue = getReceivedValue(appointment);
                 const hasAdjustment = revenueAdjustments.some(adj => adj.appointment_id === appointment.id);
                 const isEditing = editingAppointmentId === appointment.id;
 

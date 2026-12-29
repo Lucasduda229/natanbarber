@@ -28,6 +28,25 @@ const handler = async (req: Request): Promise<Response> => {
       },
     });
 
+    // Only admins can change another account's password
+    const token = (req.headers.get("Authorization") ?? "").replace("Bearer ", "");
+    const { data: { user: caller } } = await supabaseAdmin.auth.getUser(token);
+    const { data: adminRole } = caller
+      ? await supabaseAdmin
+          .from("user_roles")
+          .select("role")
+          .eq("user_id", caller.id)
+          .eq("role", "admin")
+          .maybeSingle()
+      : { data: null };
+
+    if (!adminRole) {
+      return new Response(JSON.stringify({ error: "Acesso negado" }), {
+        status: 403,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
     const { user_id, new_password }: ResetPasswordRequest = await req.json();
 
     if (!user_id || !new_password) {

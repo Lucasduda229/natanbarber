@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { useNavigate } from "react-router-dom";
 import { format, parseISO, subDays, subMonths, subYears, startOfWeek, startOfMonth, startOfYear, isAfter, addMonths, setDate, isBefore, isEqual, getDaysInMonth } from "date-fns";
@@ -35,6 +35,9 @@ import { ServicesManager } from "@/components/ServicesManager";
 import VIPPackagesManager from "@/components/VIPPackagesManager";
 import OperatingHoursEditor from "@/components/OperatingHoursEditor";
 import FinancialReport from "@/components/FinancialReport";
+import { fetchAllRows } from "@/lib/fetchAllRows";
+import { fetchReportAppointments } from "@/lib/reportAppointments";
+import { getTotalAfterReward } from "@/lib/rewardDiscount";
 import DataManager from "@/components/DataManager";
 import RemindersManager from "@/components/RemindersManager";
 import { Input } from "@/components/ui/input";
@@ -246,20 +249,35 @@ const getServicesTotal = (
   return baseTotal;
 };
 
-// Helper function to get services total considering subscription (R$ 0 for subscriptions)
-const getServicesTotalForRevenue = (
-  services: AppointmentService[],
-  paymentMethod: string | null,
-  notes?: string | null,
-  time?: string | null,
-  date?: string | null,
-  extraFeeConfig?: ExtraFeeConfig | null
-): number => {
-  if (paymentMethod === 'subscription') return 0;
-  const extras = getExtrasTotal(notes ?? null, time ?? null, date ?? null, extraFeeConfig);
-  if (!services || services.length === 0) return extras;
-  return services.reduce((sum, s) => sum + (s.price || 0), 0) + extras;
+type RevenueAppointment = Pick<
+  Appointment,
+  | "services"
+  | "payment_method"
+  | "notes"
+  | "appointment_time"
+  | "appointment_date"
+  | "used_referral_redemption_id"
+  | "used_store_redemption_id"
+>;
+
+// Amount charged for an appointment: R$ 0 for subscriptions, otherwise services + fees - coupon/reward
+const getAppointmentRevenue = (appointment: RevenueAppointment): number => {
+  if (appointment.payment_method === 'subscription') return 0;
+  const usedReward = appointment.used_referral_redemption_id || appointment.used_store_redemption_id;
+  return getTotalAfterReward(
+    appointment.services || [],
+    getExtrasTotal(appointment.notes, appointment.appointment_time, appointment.appointment_date),
+    usedReward ? appointment.notes : null
+  );
 };
+
+// The admin screen keeps this many days of past appointments loaded
+const RECENT_DAYS = 30;
+const getRecentCutoff = () => format(subDays(new Date(), RECENT_DAYS), "yyyy-MM-dd");
+
+// Bookings made by the team or on the public order page have no "subscription" option to choose
+const isBookingWithoutSubscriptionOption = (notes: string | null): boolean =>
+  /^(Agendamento Manual|Pedido via Site)\b/i.test(notes ?? "");
 
 // Helper function to get payment method display info
 const getPaymentMethodInfo = (method: string | null): { label: string; icon: "pix" | "cash" | "card" | "reception"; color: string } => {
@@ -309,8 +327,10 @@ const Admin = () => {
   const [statsPeriod, setStatsPeriod] = useState<string>("7days");
   const [statsCustomStartDate, setStatsCustomStartDate] = useState<Date | undefined>(undefined);
   const [statsCustomEndDate, setStatsCustomEndDate] = useState<Date | undefined>(undefined);
-  const [reportStartDate, setReportStartDate] = useState<Date | undefined>(subDays(new Date(), 30));
+  const [reportStartDate, setReportStartDate] = useState<Date | undefined>(subDays(new Date(), 29));
   const [reportEndDate, setReportEndDate] = useState<Date | undefined>(new Date());
+  const [olderReportAppointments, setOlderReportAppointments] = useState<Appointment[]>([]);
+  const [loadingReport, setLoadingReport] = useState(false);
   const [revenueAdjustments, setRevenueAdjustments] = useState<RevenueAdjustment[]>([]);
   const [editingAppointmentId, setEditingAppointmentId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState<string>("");
@@ -389,6 +409,13 @@ const Admin = () => {
     return getUserSubscription(appointment.user_id);
   };
 
+  // Whether the subscription covers this appointment. When the client chose another payment method
+  // in the app (e.g. PIX for a service outside the plan), it doesn't.
+  const isCoveredBySubscription = (appointment: Appointment): boolean =>
+    appointment.payment_method === "subscription" ||
+    (isBookingWithoutSubscriptionOption(appointment.notes) &&
+      hasRemainingCuts(getEffectiveSubscription(appointment)));
+
   // Check if subscription has remaining cuts
   const hasRemainingCuts = (subscription: ActiveSubscription | null): boolean => {
     if (!subscription) return false;
@@ -398,16 +425,12 @@ const Admin = () => {
   // Builds the WhatsApp confirmation message with itemized service/fee breakdown and conditional 19h+ notice
   const getAppointmentConfirmationMessage = (appointment: Appointment): string => {
     const clientInfo = getClientDisplayInfo(appointment);
-    const subscription = getEffectiveSubscription(appointment);
-    const isCoveredBySubscription =
-      appointment.payment_method === "subscription" ||
-      (subscription !== null && hasRemainingCuts(subscription));
 
     const dateStr = format(parseISO(appointment.appointment_date), "dd/MM/yyyy");
     const timeStr = appointment.appointment_time.slice(0, 5);
     const serviceNames = getServicesNames(appointment.services);
 
-    if (isCoveredBySubscription) {
+    if (isCoveredBySubscription(appointment)) {
       return getConfirmationMessage(
         clientInfo.name,
         serviceNames,
@@ -738,8 +761,8 @@ const Admin = () => {
   };
 
   const fetchAppointments = async () => {
-    // Only fetch last 30 days of appointments for performance
-    const cutoffDate = format(subDays(new Date(), 30), "yyyy-MM-dd");
+    // Only fetch recent appointments for performance; the financial report loads older ones on demand
+    const cutoffDate = getRecentCutoff();
     
     // Fetch appointments with primary service
     const { data: appointmentsData, error: appointmentsError } = await supabase
@@ -999,18 +1022,57 @@ const Admin = () => {
     const confirmedCount = appointments.filter(a => a.status === "confirmed").length;
     const revenue = appointments
       .filter(a => a.status === "completed" || a.status === "confirmed")
-      .reduce((sum, a) => sum + getServicesTotalForRevenue(a.services, a.payment_method, a.notes, a.appointment_time, a.appointment_date, extraFeeConfig), 0);
+      .reduce((sum, a) => sum + getAppointmentRevenue(a), 0);
     setStats({ today: todayCount, pending: pendingCount, confirmed: confirmedCount, revenue });
   }, [appointments, loading]);
 
-  const fetchRevenueAdjustments = async () => {
-    const { data, error } = await supabase
-      .from("revenue_adjustments")
-      .select("*")
-      .limit(200);
+  // Load appointments older than the recent window when the report period needs them
+  const reportStart = reportStartDate ? format(reportStartDate, "yyyy-MM-dd") : null;
+  const reportNeedsOlder = activeTab === "reports" && (!reportStart || reportStart < getRecentCutoff());
 
-    if (!error && data) {
+  useEffect(() => {
+    if (!isAdmin || !reportNeedsOlder) {
+      setOlderReportAppointments([]);
+      return;
+    }
+
+    let ignore = false;
+    setLoadingReport(true);
+    fetchReportAppointments(reportStart, getRecentCutoff())
+      .then((rows) => {
+        if (!ignore) setOlderReportAppointments(rows);
+      })
+      .catch((error) => {
+        if (ignore) return;
+        console.error("Error fetching report appointments:", error);
+        setOlderReportAppointments([]);
+        toast.error("Erro ao carregar os atendimentos antigos", {
+          description: "O relatório está mostrando só os últimos 30 dias.",
+        });
+      })
+      .finally(() => {
+        if (!ignore) setLoadingReport(false);
+      });
+
+    return () => {
+      ignore = true;
+      setLoadingReport(false);
+    };
+  }, [isAdmin, reportNeedsOlder, reportStart]);
+
+  const reportAppointments = useMemo(
+    () => [...olderReportAppointments, ...appointments],
+    [olderReportAppointments, appointments]
+  );
+
+  const fetchRevenueAdjustments = async () => {
+    try {
+      const data = await fetchAllRows((from, to) =>
+        supabase.from("revenue_adjustments").select("*").order("id").range(from, to)
+      );
       setRevenueAdjustments(data as RevenueAdjustment[]);
+    } catch (error) {
+      console.error("Error fetching revenue adjustments:", error);
     }
   };
 
@@ -1155,25 +1217,21 @@ const Admin = () => {
   const updateAppointmentStatus = async (id: string, status: string) => {
     // Intercept "completed" to ask for payment method
     if (status === "completed") {
-      // Auto-complete subscribers without payment dialog
+      // Only bookings made with the subscription skip the payment dialog
       const appointment = appointments.find(a => a.id === id);
-      if (appointment) {
-        const subscription = getUserSubscription(appointment.user_id);
-        const hasCredits = hasRemainingCuts(subscription);
-        if (appointment.payment_method === 'subscription' || (subscription && hasCredits)) {
-          const { error } = await supabase
-            .from("appointments")
-            .update({ status: "completed", payment_status: "paid_subscription", payment_method: "subscription" })
-            .eq("id", id);
-          if (error) {
-            toast.error("Erro ao concluir agendamento");
-            return;
-          }
-          await executeStatusNotification(id, "completed");
-          toast.success("Agendamento de assinante concluído automaticamente!");
-          fetchData();
+      if (appointment?.payment_method === 'subscription') {
+        const { error } = await supabase
+          .from("appointments")
+          .update({ status: "completed", payment_status: "paid_subscription" })
+          .eq("id", id);
+        if (error) {
+          toast.error("Erro ao concluir agendamento");
           return;
         }
+        await executeStatusNotification(id, "completed");
+        toast.success("Agendamento de assinante concluído automaticamente!");
+        fetchData();
+        return;
       }
 
       setCompletionAppointmentId(id);
@@ -1183,6 +1241,9 @@ const Admin = () => {
 
     await executeStatusUpdate(id, status);
   };
+
+  const completionAppointment = appointments.find(a => a.id === completionAppointmentId);
+  const completionSubscription = completionAppointment ? getEffectiveSubscription(completionAppointment) : null;
 
   const handleCompleteWithPayment = async (paymentStatus: string) => {
     if (!completionAppointmentId) return;
@@ -1194,6 +1255,7 @@ const Admin = () => {
     else if (paymentStatus === 'paid_cash') payment_method = 'dinheiro';
     else if (paymentStatus === 'paid_card') payment_method = 'cartao';
     else if (paymentStatus === 'paid_reception') payment_method = 'reception';
+    else if (paymentStatus === 'paid_subscription') payment_method = 'subscription';
 
     const { error } = await supabase
       .from("appointments")
@@ -1774,7 +1836,8 @@ const Admin = () => {
           {/* Reports Tab */}
           <TabsContent value="reports" className="space-y-6">
             <FinancialReport
-              appointments={appointments}
+              appointments={reportAppointments}
+              loading={loadingReport}
               packagePayments={packagePayments}
               revenueAdjustments={revenueAdjustments}
               cashClosingDay={cashClosingDay}
@@ -1783,8 +1846,7 @@ const Admin = () => {
               setReportStartDate={setReportStartDate}
               setReportEndDate={setReportEndDate}
               getAdjustedValue={getAdjustedValue}
-              getServicesTotal={getServicesTotal}
-              getServicesTotalForRevenue={getServicesTotalForRevenue}
+              getAppointmentRevenue={getAppointmentRevenue}
               getServicesNames={getServicesNames}
               saveRevenueAdjustment={saveRevenueAdjustment}
               deletePackagePayment={deletePackagePayment}
@@ -2171,9 +2233,7 @@ const Admin = () => {
                               );
                             })()}
                             {(() => {
-                              const subscription = getEffectiveSubscription(appointment);
-                              const hasCredits = hasRemainingCuts(subscription);
-                              if (subscription && hasCredits) {
+                              if (isCoveredBySubscription(appointment)) {
                                 return (
                                   <span className="font-bold text-green-500 flex items-center gap-1">
                                     <Check className="w-3 h-3" /> Incluso
@@ -2574,9 +2634,7 @@ const Admin = () => {
                                     </span>
                                   );
                                 }
-                                const subscription = getEffectiveSubscription(appointment);
-                                const hasCredits = hasRemainingCuts(subscription);
-                                if (subscription && hasCredits) {
+                                if (isCoveredBySubscription(appointment)) {
                                   return (
                                     <span className="font-bold text-green-500 flex items-center gap-1">
                                       <Check className="w-3 h-3" /> Incluso
@@ -2610,12 +2668,7 @@ const Admin = () => {
                         </Badge>
 
                         {(() => {
-                          if (appointment.payment_method === 'subscription') {
-                            return <span className="font-bold text-green-500 text-sm sm:text-base">Incluso</span>;
-                          }
-                          const sub = getEffectiveSubscription(appointment);
-                          const credits = hasRemainingCuts(sub);
-                          if (sub && credits) {
+                          if (isCoveredBySubscription(appointment)) {
                             return <span className="font-bold text-green-500 text-sm sm:text-base">Incluso</span>;
                           }
                           const total2 = getServicesTotal(appointment.services, appointment.notes, !!(appointment?.used_referral_redemption_id || appointment?.used_store_redemption_id), appointment.appointment_time, appointment.appointment_date, extraFeeConfig);
@@ -3169,6 +3222,16 @@ const Admin = () => {
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-1 gap-3 pt-2">
+            {completionSubscription && (
+              <Button
+                variant="outline"
+                className="h-14 justify-start gap-3 text-base border-yellow-500/30 hover:bg-yellow-500/10 hover:border-yellow-500"
+                onClick={() => handleCompleteWithPayment('paid_subscription')}
+              >
+                <Crown className="w-6 h-6 text-yellow-500" />
+                <span>Usar assinatura (R$ 0)</span>
+              </Button>
+            )}
             <Button
               variant="outline"
               className="h-14 justify-start gap-3 text-base border-[#00D4AA]/30 hover:bg-[#00D4AA]/10 hover:border-[#00D4AA]"
