@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Search, Calendar, Crown, ChevronDown, ChevronUp, History, CreditCard, Trash2 } from "lucide-react";
@@ -50,18 +51,16 @@ export const SubscribersHistory = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [paymentsRes, profilesRes, subsRes] = await Promise.all([
+      const [paymentsRes, profiles, subsRes] = await Promise.all([
         supabase.from("package_payments").select("*").order("created_at", { ascending: false }),
-        supabase.from("profiles").select("user_id, full_name, phone"),
+        fetchAllProfiles(),
         supabase.from("subscription_progress").select("user_id, is_active, consecutive_months"),
       ]);
 
       if (paymentsRes.error) throw paymentsRes.error;
-      if (profilesRes.error) throw profilesRes.error;
       if (subsRes.error) throw subsRes.error;
 
       const payments = paymentsRes.data as PackagePayment[];
-      const profiles = profilesRes.data as Profile[];
       const subs = subsRes.data || [];
 
       const historyMap = new Map<string, ClientHistory>();

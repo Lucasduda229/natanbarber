@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, Pencil, RotateCcw, Check, ArrowRight, CreditCard, Clock, CheckCircle, DollarSign, Filter, ShoppingCart, FileText, ChevronsUpDown } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -166,10 +167,10 @@ const VIPPackagesManager = () => {
     setLoading(true);
     try {
       // Fetch all in parallel (fetch all packages so legacy/inactive package_id or name still resolves, filtering active for selectors)
-      const [subsResult, packagesResult, profilesResult, itemsResult, benefitsResult, appointmentsResult, appointmentServicesResult, ordersResult] = await Promise.all([
+      const [subsResult, packagesResult, allProfiles, itemsResult, benefitsResult, appointmentsResult, appointmentServicesResult, ordersResult] = await Promise.all([
         supabase.from("subscription_progress").select("*").order("is_active", { ascending: false }),
         supabase.from("packages").select("*").order("name"),
-        supabase.from("profiles").select("user_id, full_name, phone"),
+        fetchAllProfiles(),
         supabase.from("package_items").select("*"),
         supabase.from("package_benefits").select("*, services(name)"),
         supabase
@@ -184,7 +185,6 @@ const VIPPackagesManager = () => {
 
       if (subsResult.error) throw subsResult.error;
       if (packagesResult.error) throw packagesResult.error;
-      if (profilesResult.error) throw profilesResult.error;
       if (itemsResult.error) throw itemsResult.error;
       if (benefitsResult.error) throw benefitsResult.error;
       if (appointmentsResult.error) throw appointmentsResult.error;
@@ -192,11 +192,10 @@ const VIPPackagesManager = () => {
 
       const allPackages = packagesResult.data || [];
       setPackages(allPackages.filter(p => p.active));
-      setProfiles(profilesResult.data || []);
+      setProfiles(allProfiles);
       setPackageItems(itemsResult.data || []);
       
       // Process orders with profile + subscriber data
-      const allProfiles = profilesResult.data || [];
       const allSubs = subsResult.data || [];
       const ordersWithProfiles = (ordersResult.data || []).map(order => {
         const sub = allSubs.find(s => s.user_id === order.user_id);
@@ -229,7 +228,7 @@ const VIPPackagesManager = () => {
 
       // Map only real subscribers with a linked package, whether active or inactive
       const subscribersWithData = (subsResult.data || []).filter(sub => sub.package_id != null || Boolean(sub.package_name)).map(sub => {
-        const profile = profilesResult.data?.find(p => p.user_id === sub.user_id);
+        const profile = allProfiles.find(p => p.user_id === sub.user_id);
         let pkg = sub.package_id ? allPackages.find(p => p.id === sub.package_id) : undefined;
 
         // AUTO FIX when subscription_progress.package_id and package_name diverged:

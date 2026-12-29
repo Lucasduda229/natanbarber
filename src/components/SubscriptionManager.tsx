@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Crown, Search, Plus, Minus, Award, Gift, Check, User, Phone, Calendar, RefreshCw, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -56,18 +57,14 @@ const SubscriptionManager = () => {
       if (subsError) throw subsError;
 
       // Fetch all profiles
-      const { data: profilesData, error: profilesError } = await supabase
-        .from("profiles")
-        .select("user_id, full_name, phone");
+      const allProfiles = await fetchAllProfiles();
 
-      if (profilesError) throw profilesError;
-
-      setProfiles(profilesData || []);
+      setProfiles(allProfiles);
 
       // Map subscriptions with profiles
       const subsWithProfiles = (subsData || []).map(sub => ({
         ...sub,
-        profile: profilesData?.find(p => p.user_id === sub.user_id) || null
+        profile: allProfiles.find(p => p.user_id === sub.user_id) || null
       }));
 
       setSubscriptions(subsWithProfiles);

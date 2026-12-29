@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { toast } from "sonner";
 import { Plus, Search, User as UserIcon } from "lucide-react";
 
@@ -27,13 +28,10 @@ export function AddManualReferral({ onAdded }: { onAdded: () => void }) {
 
   const fetchClients = async () => {
     try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("user_id, full_name, phone")
-        .order("full_name", { ascending: true });
-        
-      if (error) throw error;
-      setClients(data || []);
+      const allProfiles = await fetchAllProfiles();
+      setClients(
+        allProfiles.sort((a, b) => (a.full_name ?? "").localeCompare(b.full_name ?? "", "pt-BR"))
+      );
     } catch (error) {
       console.error("Error fetching clients:", error);
     }

@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { toast } from "sonner";
 import { CustomerHistory } from "./CustomerHistory";
 import ClientLoyaltyManager from "./ClientLoyaltyManager";
@@ -55,19 +56,12 @@ export function ClientsList() {
   const fetchClients = async () => {
     setLoading(true);
     try {
-      // Fetch all profiles
-      const { data: profilesData, error: profilesError } = await supabase
-        .from("profiles")
-        .select("user_id, full_name, phone, created_at")
-        .order("created_at", { ascending: false });
+      // Fetch all profiles, newest first
+      const profilesData = (await fetchAllProfiles()).sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
 
-      if (profilesError) {
-        console.error("Error fetching profiles:", profilesError);
-        setLoading(false);
-        return;
-      }
-
-      if (!profilesData || profilesData.length === 0) {
+      if (profilesData.length === 0) {
         setClients([]);
         setLoading(false);
         return;
