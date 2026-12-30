@@ -1,9 +1,9 @@
 import { useState, useEffect } from "react";
-import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, Pencil, RotateCcw, Check, ArrowRight, CreditCard, Clock, CheckCircle, DollarSign, Filter, ShoppingCart, FileText, ChevronsUpDown } from "lucide-react";
+import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, Pencil, RotateCcw, Check, ArrowRight, CreditCard, Clock, CheckCircle, DollarSign, Filter, ShoppingCart, FileText, ChevronsUpDown, Eye } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { fetchAllRows } from "@/lib/fetchAllRows";
-import { SUBSCRIPTION_USAGE_COLUMNS, countUsageByService, getCycleStart } from "@/lib/subscriptionUsage";
+import { SUBSCRIPTION_USAGE_COLUMNS, countUsageByService, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { format, addDays, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import PackageEditor from "./PackageEditor";
+import { SubscriptionUsageDialog, type UsageAppointment } from "./SubscriptionUsageDialog";
 
 interface Package {
   id: string;
@@ -71,6 +72,8 @@ interface SubscriberWithUsage {
     weekly_credits: number | null;
   } | null;
   benefits: BenefitUsage[];
+  /** Subscription bookings counted in the current cycle */
+  cycleAppointments: UsageAppointment[];
 }
 
 interface BenefitUsage {
@@ -154,6 +157,8 @@ const VIPPackagesManager = () => {
   const [allAppointments, setAllAppointments] = useState<any[]>([]);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [openCustomerDropdown, setOpenCustomerDropdown] = useState(false);
+  // Registered uses dialog: serviceId null shows every benefit
+  const [viewingUsage, setViewingUsage] = useState<{ sub: SubscriberWithUsage; serviceId: string | null } | null>(null);
   // Direct renewal modal state
   const [showRenewalModal, setShowRenewalModal] = useState(false);
   const [renewingSubscriber, setRenewingSubscriber] = useState<SubscriberWithUsage | null>(null);
@@ -293,10 +298,11 @@ const VIPPackagesManager = () => {
           );
         }
         
-        const usageByService = countUsageByService(
-          subscriptionAppointments.filter(a => a.user_id === sub.user_id),
-          getCycleStart(sub)
+        const cycleStart = getCycleStart(sub);
+        const cycleAppointments = subscriptionAppointments.filter(
+          a => a.user_id === sub.user_id && isInCycle(a, cycleStart)
         );
+        const usageByService = countUsageByService(cycleAppointments, cycleStart);
 
         const benefits: BenefitUsage[] = [];
         
@@ -329,7 +335,8 @@ const VIPPackagesManager = () => {
           ...sub,
           profile: profile || null,
           package: pkg ? { name: pkg.name, price: pkg.price, duration_days: pkg.duration_days, weekly_credits: pkg.weekly_credits } : null,
-          benefits
+          benefits,
+          cycleAppointments
         };
       });
 
@@ -1883,14 +1890,31 @@ const VIPPackagesManager = () => {
                   {/* Benefits Usage */}
                   {sub.benefits.length > 0 && (
                     <div className="border-t border-border pt-3">
-                      <p className="text-xs text-muted-foreground mb-2 uppercase tracking-wide">
-                        Uso dos Benefícios
-                      </p>
+                      <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                        <p className="text-xs text-muted-foreground uppercase tracking-wide">
+                          Uso dos Benefícios
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="gap-1 text-xs"
+                          onClick={() => setViewingUsage({ sub, serviceId: null })}
+                        >
+                          <Eye className="w-3 h-3" />
+                          Ver usos registrados
+                        </Button>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         {sub.benefits.map((benefit, idx) => {
                           const percentage = (benefit.used / benefit.quantity) * 100;
                           return (
-                            <div key={idx} className="space-y-1">
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setViewingUsage({ sub, serviceId: benefit.service_id })}
+                              className="block w-full text-left space-y-1 rounded-md p-1 -m-1 hover:bg-muted/40 transition-colors"
+                              title="Ver quando este benefício foi usado"
+                            >
                               <div className="flex items-center justify-between text-sm">
                                 <span className="flex items-center gap-1 text-muted-foreground">
                                   <Scissors className="w-3 h-3" />
@@ -1904,7 +1928,7 @@ const VIPPackagesManager = () => {
                                 value={percentage} 
                                 className={`h-1.5 ${percentage >= 100 ? '[&>div]:bg-destructive' : '[&>div]:bg-primary'}`}
                               />
-                            </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -2030,6 +2054,20 @@ const VIPPackagesManager = () => {
           </div>
         </DialogContent>
       </Dialog>
+      {viewingUsage && (
+        <SubscriptionUsageDialog
+          clientName={viewingUsage.sub.profile?.full_name || "Cliente"}
+          cycleLabel={viewingUsage.sub.usage_reset_date
+            ? `${format(parseDateSafe(viewingUsage.sub.subscription_start_date), "dd/MM/yyyy")} a ${calculateEndDate(viewingUsage.sub.subscription_start_date, viewingUsage.sub.package?.duration_days || 30)}`
+            : "ainda não iniciado"}
+          benefits={viewingUsage.sub.benefits.filter(
+            b => !viewingUsage.serviceId || b.service_id === viewingUsage.serviceId
+          )}
+          appointments={viewingUsage.sub.cycleAppointments}
+          onClose={() => setViewingUsage(null)}
+        />
+      )}
+
       {/* History Modal */}
       <Dialog open={showHistoryModal} onOpenChange={setShowHistoryModal}>
         <DialogContent className="sm:max-w-md max-h-[80vh] overflow-y-auto">
