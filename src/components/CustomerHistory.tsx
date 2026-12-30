@@ -215,7 +215,7 @@ export function CustomerHistory({ userId, isOpen, onClose }: CustomerHistoryProp
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="max-w-2xl max-h-[90vh] bg-card border-primary/20">
+      <DialogContent className="max-w-lg bg-card border-primary/20">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-xl">
             <History className="w-5 h-5 text-primary" />

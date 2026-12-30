@@ -409,7 +409,7 @@ const MyAppointments = () => {
 
       {/* Appointment Details Modal */}
       <Dialog open={!!selectedAppointment} onOpenChange={(open) => !open && setSelectedAppointment(null)}>
-        <DialogContent className="max-w-md bg-card/95 backdrop-blur-xl border-primary/20">
+        <DialogContent className="bg-card/95 backdrop-blur-xl border-primary/20">
           {selectedAppointment && (
             <>
               <DialogHeader>

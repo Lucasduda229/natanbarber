@@ -38,6 +38,7 @@ import FinancialReport from "@/components/FinancialReport";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { fetchReportAppointments } from "@/lib/reportAppointments";
 import { getTotalAfterReward } from "@/lib/rewardDiscount";
+import { getBookingDates, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
 import DataManager from "@/components/DataManager";
 import RemindersManager from "@/components/RemindersManager";
 import { Input } from "@/components/ui/input";
@@ -748,7 +749,7 @@ const Admin = () => {
   const fetchActiveSubscriptions = async () => {
     const { data, error } = await supabase
       .from("subscription_progress")
-      .select("user_id, package_name, monthly_cuts_limit, cuts_used_this_month, is_active")
+      .select("user_id, package_name, monthly_cuts_limit, is_active, usage_reset_date, subscription_start_date")
       .eq("is_active", true)
       .not("package_id", "is", null);
 
@@ -757,7 +758,36 @@ const Admin = () => {
       return;
     }
 
-    setActiveSubscriptions(data || []);
+    if (!data || data.length === 0) {
+      setActiveSubscriptions([]);
+      return;
+    }
+
+    const cycleStarts = new Map(data.map((sub) => [sub.user_id, getCycleStart(sub)]));
+    const oldestStart = new Date(Math.min(...[...cycleStarts.values()].map((d) => d.getTime())));
+
+    try {
+      const bookings = await fetchAllRows((from, to) =>
+        supabase
+          .from("appointments")
+          .select("id, user_id, appointment_date, created_at, notes")
+          .eq("payment_method", "subscription")
+          .neq("status", "cancelled")
+          .gte("created_at", oldestStart.toISOString())
+          .order("id")
+          .range(from, to)
+      );
+
+      // Counted from the bookings, so that cancelling or deleting one gives the credit back
+      setActiveSubscriptions(data.map((sub) => ({
+        ...sub,
+        cuts_used_this_month: getBookingDates(
+          bookings.filter((b) => b.user_id === sub.user_id && isInCycle(b, cycleStarts.get(sub.user_id)!))
+        ).length,
+      })));
+    } catch (bookingsError) {
+      console.error("Error fetching subscription bookings:", bookingsError);
+    }
   };
 
   const fetchAppointments = async () => {
@@ -1473,28 +1503,10 @@ const Admin = () => {
       return;
     }
 
-    // 3. If it was a subscription appointment, restore the credit
-    if (isSubscription) {
-      const { data: sub } = await supabase
-        .from("subscription_progress")
-        .select("id, cuts_used_this_month")
-        .eq("user_id", appointment.user_id)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (sub && sub.cuts_used_this_month > 0) {
-        await supabase
-          .from("subscription_progress")
-          .update({ cuts_used_this_month: sub.cuts_used_this_month - 1 })
-          .eq("id", sub.id);
-
-        toast.success("Agendamento excluído e crédito semanal devolvido ao assinante!");
-      } else {
-        toast.success("Agendamento excluído com sucesso!");
-      }
-    } else {
-      toast.success("Agendamento excluído com sucesso!");
-    }
+    // The credit is given back by itself: the usage is counted from the remaining appointments
+    toast.success(isSubscription
+      ? "Agendamento excluído e crédito devolvido ao assinante!"
+      : "Agendamento excluído com sucesso!");
 
     fetchData();
   };
@@ -2173,7 +2185,7 @@ const Admin = () => {
                             {(() => {
                               const subscription = getEffectiveSubscription(appointment);
                               if (subscription) {
-                                const hasCredits = hasRemainingCuts(subscription);
+                                const hasCredits = isCoveredBySubscription(appointment) || hasRemainingCuts(subscription);
                                 return (
                                   <Badge 
                                     variant="outline" 
@@ -2566,7 +2578,7 @@ const Admin = () => {
                               {(() => {
                                 const subscription = getEffectiveSubscription(appointment);
                                 if (subscription) {
-                                  const hasCredits = hasRemainingCuts(subscription);
+                                  const hasCredits = isCoveredBySubscription(appointment) || hasRemainingCuts(subscription);
                                   return (
                                     <Badge 
                                       variant="outline" 
@@ -3214,7 +3226,7 @@ const Admin = () => {
           setCompletionAppointmentId(null);
         }
       }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>💰 Forma de Pagamento</DialogTitle>
             <DialogDescription>
@@ -3270,7 +3282,7 @@ const Admin = () => {
 
       {/* Completed/Cancelled Details Dialog */}
       <Dialog open={!!selectedCompletedAppointment} onOpenChange={(open) => !open && setSelectedCompletedAppointment(null)}>
-        <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>Detalhes do Agendamento</DialogTitle>
           </DialogHeader>
@@ -3482,7 +3494,7 @@ const Admin = () => {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md bg-card border-primary/20">
+        <DialogContent className="bg-card border-primary/20">
           <DialogHeader>
             <DialogTitle>Editar nome do cliente</DialogTitle>
             <DialogDescription>

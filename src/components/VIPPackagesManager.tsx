@@ -3,7 +3,7 @@ import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, P
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { fetchAllRows } from "@/lib/fetchAllRows";
-import { SUBSCRIPTION_USAGE_COLUMNS, countUsageByService, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
+import { SUBSCRIPTION_USAGE_COLUMNS, countBookingsInWeek, countUsageByService, getBookingDates, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { format, addDays, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import PackageEditor from "./PackageEditor";
+import { SubscriptionHistoryDialog } from "./SubscriptionHistoryDialog";
 import { SubscriptionUsageDialog, type UsageAppointment } from "./SubscriptionUsageDialog";
 
 interface Package {
@@ -74,6 +75,8 @@ interface SubscriberWithUsage {
   benefits: BenefitUsage[];
   /** Subscription bookings counted in the current cycle */
   cycleAppointments: UsageAppointment[];
+  /** Subscription bookings of every cycle, except the cancelled ones */
+  allAppointments: UsageAppointment[];
 }
 
 interface BenefitUsage {
@@ -154,8 +157,7 @@ const VIPPackagesManager = () => {
   const [selectedSubscriber, setSelectedSubscriber] = useState<SubscriberWithUsage | null>(null);
   const [selectedBenefits, setSelectedBenefits] = useState<Set<string>>(new Set());
   const [registeringUsage, setRegisteringUsage] = useState(false);
-  const [allAppointments, setAllAppointments] = useState<any[]>([]);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [historySub, setHistorySub] = useState<SubscriberWithUsage | null>(null);
   const [openCustomerDropdown, setOpenCustomerDropdown] = useState(false);
   // Registered uses dialog: serviceId null shows every benefit
   const [viewingUsage, setViewingUsage] = useState<{ sub: SubscriberWithUsage; serviceId: string | null } | null>(null);
@@ -178,18 +180,12 @@ const VIPPackagesManager = () => {
     setLoading(true);
     try {
       // Fetch all in parallel (fetch all packages so legacy/inactive package_id or name still resolves, filtering active for selectors)
-      const [subsResult, packagesResult, allProfiles, itemsResult, benefitsResult, appointmentsResult, subscriptionAppointments, ordersResult] = await Promise.all([
+      const [subsResult, packagesResult, allProfiles, itemsResult, benefitsResult, subscriptionAppointments, ordersResult] = await Promise.all([
         supabase.from("subscription_progress").select("*").order("is_active", { ascending: false }),
         supabase.from("packages").select("*").order("name"),
         fetchAllProfiles(),
         supabase.from("package_items").select("*"),
         supabase.from("package_benefits").select("*, services(name)"),
-        supabase
-          .from("appointments")
-          .select("id, user_id, service_id, appointment_date, appointment_time, payment_method, status, created_at, services(name)")
-          .in("status", ["completed", "confirmed"])
-          .order("created_at", { ascending: false })
-          .limit(10000),
         fetchAllRows((from, to) =>
           supabase
             .from("appointments")
@@ -206,7 +202,6 @@ const VIPPackagesManager = () => {
       if (packagesResult.error) throw packagesResult.error;
       if (itemsResult.error) throw itemsResult.error;
       if (benefitsResult.error) throw benefitsResult.error;
-      if (appointmentsResult.error) throw appointmentsResult.error;
 
       const allPackages = packagesResult.data || [];
       setPackages(allPackages.filter(p => p.active));
@@ -237,9 +232,6 @@ const VIPPackagesManager = () => {
         service_name: (b.services as any)?.name || "Serviço"
       }));
       setPackageBenefits(processedBenefits);
-
-      const completedAppointments = appointmentsResult.data || [];
-      setAllAppointments(completedAppointments);
 
       const healUpdates: PromiseLike<unknown>[] = [];
 
@@ -299,9 +291,8 @@ const VIPPackagesManager = () => {
         }
         
         const cycleStart = getCycleStart(sub);
-        const cycleAppointments = subscriptionAppointments.filter(
-          a => a.user_id === sub.user_id && isInCycle(a, cycleStart)
-        );
+        const allAppointments = subscriptionAppointments.filter(a => a.user_id === sub.user_id);
+        const cycleAppointments = allAppointments.filter(a => isInCycle(a, cycleStart));
         const usageByService = countUsageByService(cycleAppointments, cycleStart);
 
         const benefits: BenefitUsage[] = [];
@@ -336,7 +327,8 @@ const VIPPackagesManager = () => {
           profile: profile || null,
           package: pkg ? { name: pkg.name, price: pkg.price, duration_days: pkg.duration_days, weekly_credits: pkg.weekly_credits } : null,
           benefits,
-          cycleAppointments
+          cycleAppointments,
+          allAppointments
         };
       });
 
@@ -472,39 +464,6 @@ const VIPPackagesManager = () => {
     } catch (error) {
       console.error("Error deleting subscription:", error);
       toast.error("Erro ao excluir assinatura");
-    }
-  };
-
-  const resetWeeklyCredits = async (
-    subId: string,
-    monthlyLimit: number,
-    subPackage?: { weekly_credits?: number | null } | null,
-    customWeeklyLimit?: number | null
-  ) => {
-    const weeklyCredits = getEffectiveWeeklyLimit({
-      weekly_credits_limit: customWeeklyLimit,
-      monthly_cuts_limit: monthlyLimit,
-      package: subPackage,
-    });
-    const today = format(new Date(), "yyyy-MM-dd");
-    
-    try {
-      const { error } = await supabase
-        .from("subscription_progress")
-        .update({ 
-          weekly_credits_available: weeklyCredits,
-          current_week_start: today,
-          cuts_used_this_month: 0
-        })
-        .eq("id", subId);
-
-      if (error) throw error;
-
-      toast.success(`Créditos resetados: ${weeklyCredits} crédito(s) disponível(is)`);
-      fetchData();
-    } catch (error) {
-      console.error("Error resetting credits:", error);
-      toast.error("Erro ao resetar créditos");
     }
   };
 
@@ -941,11 +900,6 @@ const VIPPackagesManager = () => {
     setSelectedSubscriber(subscriber);
     setSelectedBenefits(new Set());
     setShowUsageModal(true);
-  };
-
-  const openHistoryModal = (subscriber: SubscriberWithUsage) => {
-    setSelectedSubscriber(subscriber);
-    setShowHistoryModal(true);
   };
 
   const toggleBenefitSelection = (serviceId: string) => {
@@ -1754,16 +1708,21 @@ const VIPPackagesManager = () => {
                       {/* Weekly Credits Display + Per-Subscriber Override */}
                       {(() => {
                         const effectiveWeeklyLimit = getEffectiveWeeklyLimit(sub);
+                        // Counted from the bookings, so that cancelling or deleting one gives the credit back
+                        const weeklyCreditsLeft = Math.max(
+                          0,
+                          effectiveWeeklyLimit - countBookingsInWeek(getBookingDates(sub.cycleAppointments), new Date())
+                        );
                         const isCustomLimit = Boolean(sub.weekly_credits_limit && sub.weekly_credits_limit > 0);
                         return (
                           <div className="flex flex-wrap items-center gap-2 mt-2">
                             <div className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium ${
-                              sub.weekly_credits_available > 0 
+                              weeklyCreditsLeft > 0 
                                 ? "bg-green-500/20 text-green-500 border border-green-500/30" 
                                 : "bg-amber-500/20 text-amber-500 border border-amber-500/30"
                             }`}>
                               <Calendar className="w-3 h-3" />
-                              {sub.weekly_credits_available}/{effectiveWeeklyLimit} créditos/semana
+                              {weeklyCreditsLeft}/{effectiveWeeklyLimit} créditos/semana
                               {isCustomLimit && (
                                 <span className="text-[10px] opacity-80">(personalizado)</span>
                               )}
@@ -1811,19 +1770,10 @@ const VIPPackagesManager = () => {
                           size="sm" 
                           variant="outline"
                           className="gap-1 text-xs"
-                          onClick={() => openHistoryModal(sub)}
+                          onClick={() => setHistorySub(sub)}
                         >
                           <FileText className="w-3 h-3" />
                           Histórico
-                        </Button>
-                        <Button 
-                          size="sm" 
-                          variant="outline"
-                          className="gap-1 text-xs"
-                          onClick={() => resetWeeklyCredits(sub.id, sub.monthly_cuts_limit, sub.package, sub.weekly_credits_limit)}
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          Resetar Créditos
                         </Button>
                         <Button 
                           size="sm" 
@@ -1948,7 +1898,7 @@ const VIPPackagesManager = () => {
           setSelectedBenefits(new Set());
         }
       }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Scissors className="w-5 h-5 text-primary" />
@@ -2068,56 +2018,17 @@ const VIPPackagesManager = () => {
         />
       )}
 
-      {/* History Modal */}
-      <Dialog open={showHistoryModal} onOpenChange={setShowHistoryModal}>
-        <DialogContent className="sm:max-w-md max-h-[80vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FileText className="w-5 h-5 text-primary" />
-              Histórico de Cortes
-            </DialogTitle>
-          </DialogHeader>
-          
-          <div className="space-y-4 mt-2">
-            <p className="text-sm text-muted-foreground font-medium border-b pb-2">
-              {selectedSubscriber?.profile?.full_name || "Cliente"}
-            </p>
-            {(() => {
-              const history = allAppointments.filter(
-                a => a.user_id === selectedSubscriber?.user_id && a.payment_method === 'subscription'
-              ).sort((a, b) => new Date(b.appointment_date).getTime() - new Date(a.appointment_date).getTime());
-              
-              if (history.length === 0) {
-                return (
-                  <p className="text-sm text-muted-foreground text-center py-4">
-                    Nenhum agendamento encontrado para este assinante.
-                  </p>
-                );
-              }
-              
-              return history.map(apt => (
-                <div key={apt.id} className="flex justify-between items-center p-3 rounded-lg border border-border">
-                  <div>
-                    <p className="font-medium text-sm">
-                      {apt.services?.name || "Corte de Cabelo"}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {format(new Date(apt.appointment_date), "dd/MM/yyyy", { locale: ptBR })} às {apt.appointment_time?.slice(0, 5)}
-                    </p>
-                  </div>
-                  <Badge variant={apt.status === "completed" ? "default" : "secondary"} className={apt.status === "completed" ? "bg-green-600 hover:bg-green-600 text-white" : ""}>
-                    {apt.status === "completed" ? "Concluído" : "Confirmado"}
-                  </Badge>
-                </div>
-              ));
-            })()}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {historySub && (
+        <SubscriptionHistoryDialog
+          clientName={historySub.profile?.full_name || "Cliente"}
+          appointments={historySub.allAppointments}
+          onClose={() => setHistorySub(null)}
+        />
+      )}
 
       {/* ── Direct Renewal Modal ─────────────────────────────────── */}
       <Dialog open={showRenewalModal} onOpenChange={(open) => { if (!open && !renewalLoading) { setShowRenewalModal(false); setRenewingSubscriber(null); } }}>
-        <DialogContent className="max-w-sm bg-card border-border">
+        <DialogContent className="bg-card border-border">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-foreground">
               <RefreshCw className="w-5 h-5 text-amber-500" />
@@ -2226,7 +2137,7 @@ const VIPPackagesManager = () => {
           }
         }}
       >
-        <DialogContent className="max-w-sm bg-card border-border">
+        <DialogContent className="bg-card border-border">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-foreground">
               <Pencil className="w-5 h-5 text-primary" />

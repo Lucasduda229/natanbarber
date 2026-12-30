@@ -169,7 +169,7 @@ const LoyaltyProgramManager = () => {
               Novo Programa
             </Button>
           </DialogTrigger>
-          <DialogContent className="bg-card border-primary/20 mx-3 sm:mx-0 max-w-[calc(100%-1.5rem)] sm:max-w-lg">
+          <DialogContent className="bg-card border-primary/20 max-w-md">
             <DialogHeader>
               <DialogTitle className="text-foreground">
                 {editingProgram ? "Editar Programa" : "Criar Programa de Fidelidade"}

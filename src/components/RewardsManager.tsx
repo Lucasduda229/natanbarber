@@ -319,7 +319,7 @@ const RewardsCRUDSection = () => {
         ) : (
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
             <DialogTrigger asChild>{triggerButton}</DialogTrigger>
-            <DialogContent className="bg-card border-primary/20 sm:max-w-lg">
+            <DialogContent className="bg-card border-primary/20 max-w-md">
               <DialogHeader>
                 <DialogTitle className="text-foreground">
                   {editing ? "Editar Premiação" : "Nova Premiação"}

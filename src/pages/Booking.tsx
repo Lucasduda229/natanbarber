@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { SUBSCRIPTION_USAGE_COLUMNS, countUsageByService, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
+import { SUBSCRIPTION_USAGE_COLUMNS, countBookingsInWeek, countUsageByService, getBookingDates, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
 import {
   CalendarConfig,
   DEFAULT_CALENDAR_CONFIG,
@@ -369,7 +369,18 @@ const Booking = () => {
         )
         .subscribe();
 
+      // A booking was cancelled or deleted (e.g. by the admin): give the credits back right away
+      const bookingsChannel = supabase
+        .channel(`booking-sub-usage-${user.id}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'appointments' },
+          () => fetchSubscriptionBookings()
+        )
+        .subscribe();
+
       return () => {
+        supabase.removeChannel(bookingsChannel);
         supabase.removeChannel(subChannel);
       };
     }
@@ -761,21 +772,7 @@ const Booking = () => {
       }, null);
       setEarliestCycleCreatedAt(earliestValid);
 
-      // Count 1 booking per appointment so 2 separate appointments on the same day use 2 weekly credits,
-      // while grouping multi-service manual entries created together via admin "Registrar Uso".
-      const bookingDates: Date[] = [];
-      const manualBatchKeys = new Set<string>();
-      for (const apt of validAppointments) {
-        const isManualBatch = typeof apt.notes === "string" && apt.notes.startsWith("Uso manual de assinatura");
-        if (isManualBatch) {
-          const minuteBucket = Math.floor(new Date(apt.created_at).getTime() / 60000);
-          const batchKey = `${apt.appointment_date}:${minuteBucket}`;
-          if (manualBatchKeys.has(batchKey)) continue;
-          manualBatchKeys.add(batchKey);
-        }
-        bookingDates.push(parseISO(apt.appointment_date));
-      }
-      setSubscriptionBookedWeeks(bookingDates);
+      setSubscriptionBookedWeeks(getBookingDates(validAppointments));
       
       // Count ACTUAL per-service usage from appointments
       // Each service is tracked individually, so packages with different quantities
@@ -1490,9 +1487,7 @@ const Booking = () => {
 
   // Count how many subscription bookings fall in the same week as the given date
   const getBookingsInWeek = (date: Date): number => {
-    return subscriptionBookedWeeks.filter(bookedDate =>
-      isSameWeek(date, bookedDate, { weekStartsOn: 0 })
-    ).length;
+    return countBookingsInWeek(subscriptionBookedWeeks, date);
   };
 
   // Check if a date is in a week that already reached the weekly booking limit

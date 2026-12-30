@@ -2,7 +2,12 @@ import { format, parseISO } from "date-fns";
 import { Eye } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { getAppointmentServiceIds, type SubscriptionUsageAppointment } from "@/lib/subscriptionUsage";
+import {
+  APPOINTMENT_STATUS_LABELS,
+  getAppointmentServiceIds,
+  isManualUse,
+  type SubscriptionUsageAppointment,
+} from "@/lib/subscriptionUsage";
 
 export interface UsageAppointment extends SubscriptionUsageAppointment {
   id: string;
@@ -10,6 +15,8 @@ export interface UsageAppointment extends SubscriptionUsageAppointment {
   appointment_time: string;
   status: string;
   notes: string | null;
+  services: { name: string } | null;
+  appointment_services: { service_id: string | null; services: { name: string } | null }[] | null;
 }
 
 interface SubscriptionUsageDialogProps {
@@ -20,17 +27,6 @@ interface SubscriptionUsageDialogProps {
   appointments: UsageAppointment[];
   onClose: () => void;
 }
-
-const STATUS_LABELS: Record<string, string> = {
-  pending: "Pendente",
-  confirmed: "Confirmado",
-  completed: "Concluído",
-  no_show: "Falta",
-};
-
-/** Entries made with "Registrar Uso" have a made-up time: show when they were registered instead. */
-const isManualUse = (appointment: UsageAppointment) =>
-  Boolean(appointment.notes?.startsWith("Uso manual de assinatura"));
 
 export const SubscriptionUsageDialog = ({
   clientName,
@@ -45,7 +41,7 @@ export const SubscriptionUsageDialog = ({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="w-[calc(100%-3rem)] max-w-sm max-h-[70vh] overflow-y-auto rounded-3xl sm:rounded-3xl p-5">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
             <Eye className="w-4 h-4 text-primary" />
@@ -85,7 +81,7 @@ export const SubscriptionUsageDialog = ({
                       </p>
                     </div>
                     <Badge variant="outline" className="shrink-0 text-[10px]">
-                      {STATUS_LABELS[use.status] ?? use.status}
+                      {APPOINTMENT_STATUS_LABELS[use.status] ?? use.status}
                     </Badge>
                   </div>
                 ))}

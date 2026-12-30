@@ -92,7 +92,7 @@ export function StoreVitrine({ ticketsBalance, onRedeemSuccess }: StoreVitrinePr
         </Button>
       </DialogTrigger>
       
-      <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col bg-background/95 backdrop-blur-xl border-primary/20">
+      <DialogContent className="max-w-2xl overflow-hidden flex flex-col bg-background/95 backdrop-blur-xl border-primary/20">
         <DialogHeader className="pb-4 border-b border-border/50 shrink-0">
           <DialogTitle className="flex items-center gap-2 text-2xl font-bold">
             <ShoppingBag className="w-6 h-6 text-[#00D4AA]" />
