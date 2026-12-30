@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, Pencil, RotateCcw, Check, ArrowRight, CreditCard, Clock, CheckCircle, DollarSign, Filter, ShoppingCart, FileText, ChevronsUpDown } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
+import { fetchAllRows } from "@/lib/fetchAllRows";
+import { SUBSCRIPTION_USAGE_COLUMNS, countUsageByService, getCycleStart } from "@/lib/subscriptionUsage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -171,7 +173,7 @@ const VIPPackagesManager = () => {
     setLoading(true);
     try {
       // Fetch all in parallel (fetch all packages so legacy/inactive package_id or name still resolves, filtering active for selectors)
-      const [subsResult, packagesResult, allProfiles, itemsResult, benefitsResult, appointmentsResult, appointmentServicesResult, ordersResult] = await Promise.all([
+      const [subsResult, packagesResult, allProfiles, itemsResult, benefitsResult, appointmentsResult, subscriptionAppointments, ordersResult] = await Promise.all([
         supabase.from("subscription_progress").select("*").order("is_active", { ascending: false }),
         supabase.from("packages").select("*").order("name"),
         fetchAllProfiles(),
@@ -183,7 +185,15 @@ const VIPPackagesManager = () => {
           .in("status", ["completed", "confirmed"])
           .order("created_at", { ascending: false })
           .limit(10000),
-        supabase.from("appointment_services").select("appointment_id, service_id"),
+        fetchAllRows((from, to) =>
+          supabase
+            .from("appointments")
+            .select(SUBSCRIPTION_USAGE_COLUMNS)
+            .eq("payment_method", "subscription")
+            .neq("status", "cancelled")
+            .order("id")
+            .range(from, to)
+        ),
         supabase.from("package_payments").select("*").order("created_at", { ascending: false })
       ]);
 
@@ -192,7 +202,6 @@ const VIPPackagesManager = () => {
       if (itemsResult.error) throw itemsResult.error;
       if (benefitsResult.error) throw benefitsResult.error;
       if (appointmentsResult.error) throw appointmentsResult.error;
-      if (appointmentServicesResult.error) throw appointmentServicesResult.error;
 
       const allPackages = packagesResult.data || [];
       setPackages(allPackages.filter(p => p.active));
@@ -226,7 +235,6 @@ const VIPPackagesManager = () => {
 
       const completedAppointments = appointmentsResult.data || [];
       setAllAppointments(completedAppointments);
-      const appointmentServices = appointmentServicesResult.data || [];
 
       const healUpdates: PromiseLike<unknown>[] = [];
 
@@ -285,34 +293,10 @@ const VIPPackagesManager = () => {
           );
         }
         
-        // Get completed/confirmed appointments for this subscriber AFTER last reset
-        const usageResetTime = sub.usage_reset_date ? new Date(sub.usage_reset_date).getTime() : 0;
-        const subscriptionStart = new Date(sub.subscription_start_date).getTime();
-        const cutoffTime = usageResetTime || subscriptionStart;
-        
-        const userAppointments = completedAppointments.filter(a => {
-          if (a.user_id !== sub.user_id) return false;
-          // Compare using created_at timestamp to properly filter after reset
-          const appointmentCreatedAt = new Date(a.created_at).getTime();
-          return appointmentCreatedAt > cutoffTime;
-        });
-        
-        // Count usage per service
-        // First, count from main service_id of each appointment
-        const usageByService: Record<string, number> = {};
-        userAppointments.forEach(apt => {
-          // Always count the main service_id
-          usageByService[apt.service_id] = (usageByService[apt.service_id] || 0) + 1;
-          
-          // Also count any additional services from appointment_services
-          const additionalServices = appointmentServices
-            .filter(as => as.appointment_id === apt.id && as.service_id !== apt.service_id)
-            .map(as => as.service_id);
-          
-          additionalServices.forEach(serviceId => {
-            usageByService[serviceId] = (usageByService[serviceId] || 0) + 1;
-          });
-        });
+        const usageByService = countUsageByService(
+          subscriptionAppointments.filter(a => a.user_id === sub.user_id),
+          getCycleStart(sub)
+        );
 
         const benefits: BenefitUsage[] = [];
         
@@ -641,8 +625,12 @@ const VIPPackagesManager = () => {
   };
 
   // Opens the direct renewal modal (replaces the old pending-order flow)
+  // Latest order still awaiting payment: it may be for a different package than the current one
+  const getPendingOrder = (userId: string): PaymentOrder | undefined =>
+    orders.find(o => o.user_id === userId && o.payment_status === "pending");
+
   const renewSubscription = (sub: SubscriberWithUsage) => {
-    if (!sub.package) {
+    if (!sub.package && !getPendingOrder(sub.user_id)) {
       toast.error("Pacote não encontrado para esta assinatura");
       return;
     }
@@ -653,7 +641,22 @@ const VIPPackagesManager = () => {
 
   // Confirms and executes the renewal immediately — no pending order needed
   const confirmDirectRenewal = async () => {
-    if (!renewingSubscriber || !renewingSubscriber.package) return;
+    if (!renewingSubscriber) return;
+
+    // The client already asked for a renewal: confirm that order, with the package they chose
+    const pendingOrder = getPendingOrder(renewingSubscriber.user_id);
+    if (pendingOrder) {
+      setRenewalLoading(true);
+      const confirmed = await confirmPaymentAndActivate(pendingOrder, renewalPaymentMethod);
+      setRenewalLoading(false);
+      if (confirmed) {
+        setShowRenewalModal(false);
+        setRenewingSubscriber(null);
+      }
+      return;
+    }
+
+    if (!renewingSubscriber.package) return;
     setRenewalLoading(true);
 
     const sub = renewingSubscriber;
@@ -772,24 +775,38 @@ const VIPPackagesManager = () => {
     }
   };
 
-  const confirmPaymentAndActivate = async (order: PaymentOrder, paymentMethod: string) => {
+  // The package wasn't applied: put the order back as pending, so that it can be confirmed again
+  const reopenOrder = async (order: PaymentOrder) => {
+    const { error } = await supabase
+      .from("package_payments")
+      .update({ payment_status: order.payment_status, payment_method: order.payment_method })
+      .eq("id", order.id);
+    if (error) console.error("Error reopening order:", error);
+  };
+
+  const confirmPaymentAndActivate = async (order: PaymentOrder, paymentMethod: string): Promise<boolean> => {
     try {
       // 1. Update payment status
-      await supabase
+      const { error: paymentError } = await supabase
         .from("package_payments")
         .update({ payment_status: "confirmed", payment_method: paymentMethod })
         .eq("id", order.id);
+      if (paymentError) throw paymentError;
 
       // 2. Determine if this is a renewal or first purchase
       const isRenewal = order.notes?.includes('Renovação');
 
       // 3. Find and activate the subscriber's subscription
-      const { data: sub } = await supabase
+      const { data: sub, error: subFetchError } = await supabase
         .from("subscription_progress")
         .select("*")
         .eq("user_id", order.user_id)
         .limit(1)
         .maybeSingle();
+      if (subFetchError) {
+        await reopenOrder(order);
+        throw subFetchError;
+      }
 
       // Tolerância (em dias) após o vencimento para ainda contar como renovação consecutiva
       const RENEWAL_TOLERANCE_DAYS = 3;
@@ -881,10 +898,14 @@ const VIPPackagesManager = () => {
           updatePayload.weekly_credits_limit = null;
         }
 
-        await supabase
+        const { error: subError } = await supabase
           .from("subscription_progress")
           .update(updatePayload)
           .eq("id", sub.id);
+        if (subError) {
+          await reopenOrder(order);
+          throw subError;
+        }
       }
 
       // 4. Notify client
@@ -901,9 +922,11 @@ const VIPPackagesManager = () => {
 
       toast.success(`Pagamento confirmado e assinatura ativada!`);
       fetchData();
+      return true;
     } catch (error) {
       console.error("Error confirming payment:", error);
       toast.error("Erro ao confirmar pagamento");
+      return false;
     }
   };
 
@@ -1692,6 +1715,12 @@ const VIPPackagesManager = () => {
                           <Pencil className="w-3 h-3" />
                           Trocar pacote
                         </button>
+                        {getPendingOrder(sub.user_id) && (
+                          <Badge variant="outline" className="text-[10px] border-amber-500/50 text-amber-500">
+                            <Clock className="w-3 h-3 mr-1" />
+                            Aguardando pagamento: {getPendingOrder(sub.user_id)?.package_name}
+                          </Badge>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 mt-1">
                         <div className="flex items-center gap-1 bg-amber-500/20 text-amber-500 rounded-full border border-amber-500/30 overflow-hidden">
@@ -2071,13 +2100,13 @@ const VIPPackagesManager = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">Pacote</span>
                   <span className="text-sm font-semibold text-foreground">
-                    {renewingSubscriber.package?.name || renewingSubscriber.package_name}
+                    {getPendingOrder(renewingSubscriber.user_id)?.package_name || renewingSubscriber.package?.name || renewingSubscriber.package_name}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-muted-foreground">Valor</span>
                   <span className="text-base font-bold text-green-500">
-                    R$ {renewingSubscriber.package?.price.toFixed(2).replace('.', ',')}
+                    R$ {(getPendingOrder(renewingSubscriber.user_id)?.amount ?? renewingSubscriber.package?.price ?? 0).toFixed(2).replace('.', ',')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

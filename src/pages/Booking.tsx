@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { SUBSCRIPTION_USAGE_COLUMNS, countUsageByService, getCycleStart, isInCycle } from "@/lib/subscriptionUsage";
 import {
   CalendarConfig,
   DEFAULT_CALENDAR_CONFIG,
@@ -739,29 +740,11 @@ const Booking = () => {
       .limit(1)
       .maybeSingle();
 
-    const subscriptionStart = subscription?.subscription_start_date 
-      ? parseISO(subscription.subscription_start_date) 
-      : startOfMonth(new Date());
-    
-    // Usage reset date is used to filter out appointments from previous periods
-    // This is updated when admin renews the subscription
-    const usageResetDate = subscription?.usage_reset_date 
-      ? new Date(subscription.usage_reset_date) 
-      : subscriptionStart;
+    const cycleStart = subscription ? getCycleStart(subscription) : startOfMonth(new Date());
 
-    // Fetch appointments with their services - from subscription start date
-    // Also fetch created_at and notes to compare with usage_reset_date and group manual multi-service batches
     const { data: appointments } = await supabase
       .from("appointments")
-      .select(`
-        id,
-        appointment_date,
-        appointment_time,
-        service_id,
-        created_at,
-        notes,
-        appointment_services (service_id)
-      `)
+      .select(SUBSCRIPTION_USAGE_COLUMNS)
       .eq("user_id", user.id)
       .eq("payment_method", "subscription")
       .neq("status", "cancelled");
@@ -769,10 +752,7 @@ const Booking = () => {
     if (appointments && appointments.length > 0) {
       // Filter appointments created after the usage reset date
       // This ensures that when subscription is renewed, old appointments don't count
-      const validAppointments = appointments.filter(apt => {
-        const createdAt = new Date(apt.created_at);
-        return createdAt >= usageResetDate;
-      });
+      const validAppointments = appointments.filter(apt => isInCycle(apt, cycleStart));
 
       const earliestValid = validAppointments.reduce<string | null>((earliest, apt) => {
         if (!apt.created_at) return earliest;
@@ -800,24 +780,7 @@ const Booking = () => {
       // Count ACTUAL per-service usage from appointments
       // Each service is tracked individually, so packages with different quantities
       // (e.g., Barba 4, Corte 2) allow remaining individual benefits to be booked
-      const usageMap: Record<string, number> = {};
-      
-      for (const apt of validAppointments) {
-        // Count the main service
-        if (apt.service_id) {
-          usageMap[apt.service_id] = (usageMap[apt.service_id] || 0) + 1;
-        }
-        // Count additional services from appointment_services
-        if (apt.appointment_services && Array.isArray(apt.appointment_services)) {
-          for (const as of apt.appointment_services) {
-            if (as.service_id) {
-              usageMap[as.service_id] = (usageMap[as.service_id] || 0) + 1;
-            }
-          }
-        }
-      }
-      
-      setServiceUsageThisMonth(usageMap);
+      setServiceUsageThisMonth(countUsageByService(validAppointments, cycleStart));
     } else {
       setSubscriptionBookedWeeks([]);
       setServiceUsageThisMonth({});
