@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, Pencil, RotateCcw, Check, ArrowRight, CreditCard, Clock, CheckCircle, DollarSign, Filter, ShoppingCart, FileText, ChevronsUpDown, Eye } from "lucide-react";
+import { Plus, Minus, Search, Scissors, X, Trash2, Crown, Calendar, RefreshCw, Pencil, RotateCcw, Check, CreditCard, Clock, CheckCircle, DollarSign, Filter, ShoppingCart, FileText, ChevronsUpDown, Eye, MoreHorizontal } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchAllProfiles } from "@/lib/fetchAllProfiles";
 import { fetchAllRows } from "@/lib/fetchAllRows";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -1635,16 +1636,16 @@ const VIPPackagesManager = () => {
               Nenhum assinante encontrado
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="grid gap-3 lg:grid-cols-2 items-start">
               {filteredSubscribers.map(sub => (
                 <div 
                   key={sub.id} 
-                  className={`bg-card border rounded-lg p-4 ${sub.is_active ? 'border-border' : 'border-muted opacity-60'}`}
+                  className={`bg-card border rounded-2xl p-4 ${sub.is_active ? 'border-border' : 'border-muted opacity-60'}`}
                 >
                   {/* Header */}
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-1">
+                  <div className="flex flex-col gap-3 mb-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-foreground">
                           {sub.profile?.full_name || "Cliente"}
                         </span>
@@ -1756,84 +1757,78 @@ const VIPPackagesManager = () => {
                       })()}
                     </div>
 
-                    <div className="flex flex-col items-end gap-3">
-                      <div className="flex flex-col items-end gap-1 mb-2">
-                        <span className="text-xs text-muted-foreground font-medium">
-                          Comprado em: {format(parseDateSafe(sub.created_at || sub.subscription_start_date), "dd/MM/yyyy", { locale: ptBR })}
-                        </span>
-                        <span className="text-sm text-foreground">
-                          Ciclo: {sub.usage_reset_date ? format(parseDateSafe(sub.subscription_start_date), "dd/MM/yyyy", { locale: ptBR }) : "A iniciar"} - {sub.usage_reset_date ? calculateEndDate(sub.subscription_start_date, sub.package?.duration_days || 30) : "?"}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-2 justify-end">
-                        <Button 
-                          size="sm" 
-                          variant="outline"
-                          className="gap-1 text-xs"
-                          onClick={() => setHistorySub(sub)}
-                        >
-                          <FileText className="w-3 h-3" />
-                          Histórico
-                        </Button>
-                        <Button 
-                          size="sm" 
-                          variant="default"
-                          className="gap-1 text-xs bg-primary hover:bg-primary/90"
-                          onClick={() => openUsageModal(sub)}
-                        >
-                          <Scissors className="w-3 h-3" />
-                          Registrar Uso
-                        </Button>
-                        <Button 
-                          size="sm" 
-                          variant="outline"
-                          className="gap-1 text-xs"
-                          onClick={() => resetBenefitsUsage(sub.id)}
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          Resetar Benefícios
-                        </Button>
-                        <Button 
-                          size="sm" 
-                          variant="default"
-                          className="gap-1 text-xs bg-amber-600 hover:bg-amber-700 text-white"
+                    <p className="text-xs text-muted-foreground">
+                      Ciclo:{" "}
+                      <span className="text-foreground">
+                        {sub.usage_reset_date
+                          ? `${format(parseDateSafe(sub.subscription_start_date), "dd/MM")} a ${calculateEndDate(sub.subscription_start_date, sub.package?.duration_days || 30)}`
+                          : "a iniciar"}
+                      </span>
+                      {" • "}Cliente desde {format(parseDateSafe(sub.created_at || sub.subscription_start_date), "dd/MM/yyyy")}
+                    </p>
+
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" className="flex-1 gap-1 text-xs rounded-xl px-2" onClick={() => openUsageModal(sub)}>
+                        <Scissors className="w-3 h-3" />
+                        Registrar Uso
+                      </Button>
+                      {sub.is_active ? (
+                        <Button
+                          size="sm"
+                          className="flex-1 gap-1 text-xs rounded-xl px-2 bg-amber-600 hover:bg-amber-700 text-white"
                           onClick={() => renewSubscription(sub)}
-                          title="Gera um pedido pendente na aba Pedidos"
                         >
-                          <ArrowRight className="w-3 h-3" />
-                          Gerar Renovação
+                          <RefreshCw className="w-3 h-3" />
+                          Renovar
                         </Button>
-                        {sub.is_active ? (
-                          <Button 
-                            size="sm" 
-                            variant="outline"
-                            className="gap-1 text-xs"
-                             onClick={() => toggleSubscriptionStatus(sub.id, sub.is_active, sub)}
-                          >
-                            <X className="w-3 h-3" />
-                            Pausar
-                          </Button>
-                        ) : (
-                          <Button 
-                            size="sm" 
-                            variant="default"
-                            className="gap-1 text-xs bg-green-600 hover:bg-green-700"
-                            onClick={() => toggleSubscriptionStatus(sub.id, sub.is_active, sub)}
-                          >
-                            <Check className="w-3 h-3" />
-                            Ativar
-                          </Button>
-                        )}
-                        <Button 
-                          size="sm" 
-                          variant="outline"
-                          className="gap-1 text-xs text-destructive hover:text-destructive"
-                          onClick={() => deleteSubscription(sub.id, sub.profile?.full_name || "Cliente")}
+                      ) : (
+                        <Button
+                          size="sm"
+                          className="flex-1 gap-1 text-xs rounded-xl px-2 bg-green-600 hover:bg-green-700 text-white"
+                          onClick={() => toggleSubscriptionStatus(sub.id, sub.is_active, sub)}
                         >
-                          <Trash2 className="w-3 h-3" />
-                          Excluir
+                          <Check className="w-3 h-3" />
+                          Ativar
                         </Button>
-                      </div>
+                      )}
+                      {/* modal={false}: the items open dialogs, which must keep receiving clicks */}
+                      <DropdownMenu modal={false}>
+                        <DropdownMenuTrigger asChild>
+                          <Button size="sm" variant="outline" className="gap-1 text-xs rounded-xl px-3">
+                            <MoreHorizontal className="w-4 h-4" />
+                            Mais
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="rounded-xl">
+                          <DropdownMenuItem onSelect={() => setHistorySub(sub)}>
+                            <FileText className="w-4 h-4 mr-2" />
+                            Histórico
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => resetBenefitsUsage(sub.id)}>
+                            <RotateCcw className="w-4 h-4 mr-2" />
+                            Resetar Benefícios
+                          </DropdownMenuItem>
+                          {sub.is_active ? (
+                            <DropdownMenuItem onSelect={() => toggleSubscriptionStatus(sub.id, sub.is_active, sub)}>
+                              <X className="w-4 h-4 mr-2" />
+                              Pausar
+                            </DropdownMenuItem>
+                          ) : (
+                            <DropdownMenuItem onSelect={() => renewSubscription(sub)}>
+                              <RefreshCw className="w-4 h-4 mr-2" />
+                              Renovar
+                            </DropdownMenuItem>
+                          )}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="text-destructive focus:text-destructive"
+                            onSelect={() => deleteSubscription(sub.id, sub.profile?.full_name || "Cliente")}
+                          >
+                            <Trash2 className="w-4 h-4 mr-2" />
+                            Excluir
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </div>
 
@@ -1854,7 +1849,7 @@ const VIPPackagesManager = () => {
                           Ver usos registrados
                         </Button>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
                         {sub.benefits.map((benefit, idx) => {
                           const percentage = (benefit.used / benefit.quantity) * 100;
                           return (
@@ -1865,9 +1860,8 @@ const VIPPackagesManager = () => {
                               className="block w-full text-left space-y-1 rounded-md p-1 -m-1 hover:bg-muted/40 transition-colors"
                               title="Ver quando este benefício foi usado"
                             >
-                              <div className="flex items-center justify-between text-sm">
-                                <span className="flex items-center gap-1 text-muted-foreground">
-                                  <Scissors className="w-3 h-3" />
+                              <div className="flex items-center justify-between gap-2 text-sm">
+                                <span className="min-w-0 text-xs text-muted-foreground">
                                   {benefit.service_name}
                                 </span>
                                 <span className={`font-medium ${percentage >= 100 ? 'text-destructive' : 'text-primary'}`}>

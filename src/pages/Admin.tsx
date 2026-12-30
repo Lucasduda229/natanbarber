@@ -2155,7 +2155,7 @@ const Admin = () => {
                     .map((appointment) => (
                     <div 
                       key={appointment.id} 
-                      className="flex flex-col gap-3 p-3 sm:p-4 rounded-lg bg-card/40 border border-yellow-500/20"
+                      className="flex flex-col gap-3 p-3 sm:p-4 rounded-2xl bg-card/40 border border-yellow-500/20"
                     >
                       <div className="flex items-start gap-3">
                         <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-yellow-500/10 flex flex-col items-center justify-center flex-shrink-0">
@@ -2207,14 +2207,14 @@ const Admin = () => {
                             })()}
                           </h3>
                           <p className="text-xs sm:text-sm text-muted-foreground truncate">{getClientDisplayInfo(appointment).phone}</p>
-                          <div className="flex flex-wrap items-center gap-2 sm:gap-4 mt-1 text-xs sm:text-sm text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-1 text-xs sm:text-sm text-muted-foreground">
                             <span className="flex items-center gap-1">
                               <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                               {appointment.appointment_time.slice(0, 5)}
                             </span>
                             <span className="flex items-center gap-1">
                               <Scissors className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                              <span className="truncate max-w-[150px] sm:max-w-none">{getServicesNames(appointment.services)}</span>
+                              <span>{getServicesNames(appointment.services)}</span>
                             </span>
                             {/* Payment Method Badge */}
                             {(() => {
@@ -2273,15 +2273,15 @@ const Admin = () => {
                         </div>
                       </div>
                       
-                      <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                      <div className="flex items-center gap-2">
                         <AlertDialog>
                           <AlertDialogTrigger asChild>
                             <Button 
                               size="sm" 
-                              className="bg-green-600 hover:bg-green-700 text-white h-8 sm:h-9 px-2.5 sm:px-3 text-xs sm:text-sm flex-1 sm:flex-none"
+                              className="bg-green-600 hover:bg-green-700 text-white h-9 px-3 text-xs sm:text-sm flex-1 sm:flex-none rounded-xl"
                             >
-                              <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 sm:mr-1" />
-                              <span className="hidden sm:inline">Aceitar</span>
+                              <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1" />
+                              <span>Aceitar</span>
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
@@ -2308,10 +2308,10 @@ const Admin = () => {
                             <Button 
                               size="sm" 
                               variant="outline"
-                              className="border-red-500/50 text-red-500 hover:bg-red-500/10 h-8 sm:h-9 px-2.5 sm:px-3 text-xs sm:text-sm flex-1 sm:flex-none"
+                              className="border-red-500/50 text-red-500 hover:bg-red-500/10 h-9 px-3 text-xs sm:text-sm flex-1 sm:flex-none rounded-xl"
                             >
-                              <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 sm:mr-1" />
-                              <span className="hidden sm:inline">Recusar</span>
+                              <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1" />
+                              <span>Recusar</span>
                             </Button>
                           </AlertDialogTrigger>
                           <AlertDialogContent>
@@ -2337,7 +2337,7 @@ const Admin = () => {
                             <Button 
                               size="sm" 
                               variant="outline"
-                              className="border-destructive/50 text-destructive hover:bg-destructive/10 h-8 sm:h-9 px-2.5 sm:px-3 text-xs sm:text-sm"
+                              className="border-destructive/50 text-destructive hover:bg-destructive/10 h-9 w-9 p-0 shrink-0 rounded-xl"
                             >
                               <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </Button>
@@ -2361,6 +2361,8 @@ const Admin = () => {
                         </AlertDialog>
 
                         <WhatsAppButton
+                          size="icon"
+                          className="h-9 w-9 shrink-0 rounded-xl"
                           phone={getClientDisplayInfo(appointment).phone !== "Sem telefone" ? getClientDisplayInfo(appointment).phone : ""}
                           message={getAppointmentConfirmationMessage(appointment)}
                           disabled={getClientDisplayInfo(appointment).phone === "Sem telefone"}
@@ -2538,9 +2540,9 @@ const Admin = () => {
                       <span>Agendamentos Ativos ({activeAppointments.length})</span>
                     </div>
                     {activeAppointments.map((appointment) => (
-                  <Card key={appointment.id} className="bg-card/40 backdrop-blur-xl border-primary/20">
+                  <Card key={appointment.id} className="bg-card/40 backdrop-blur-xl border-primary/20 rounded-2xl">
                     <CardContent className="p-3 sm:p-4">
-                      <div className="flex flex-col gap-3 sm:gap-4">
+                      <div className="flex flex-col gap-3">
                         <div className="flex items-start gap-3">
                           <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-primary/10 flex flex-col items-center justify-center flex-shrink-0">
                             <span className="text-base sm:text-lg font-bold text-primary">
@@ -2600,14 +2602,14 @@ const Admin = () => {
                               })()}
                             </h3>
                             <p className="text-xs sm:text-sm text-muted-foreground truncate">{getClientDisplayInfo(appointment).phone}</p>
-                            <div className="flex flex-wrap items-center gap-2 sm:gap-4 mt-1 text-xs sm:text-sm text-muted-foreground">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-1 text-xs sm:text-sm text-muted-foreground">
                               <span className="flex items-center gap-1">
                                 <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                                 {appointment.appointment_time.slice(0, 5)}
                               </span>
                               <span className="flex items-center gap-1">
                                 <Scissors className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                                <span className="truncate max-w-[150px] sm:max-w-none">{getServicesNames(appointment.services)}</span>
+                                <span>{getServicesNames(appointment.services)}</span>
                               </span>
                               {/* Payment Method Badge */}
                               {(() => {
@@ -2638,14 +2640,6 @@ const Admin = () => {
                                 );
                               })()}
                               {(() => {
-                                // If paid via subscription, show R$ 0
-                                if (appointment.payment_method === 'subscription') {
-                                  return (
-                                    <span className="font-bold text-green-500 flex items-center gap-1">
-                                      <Check className="w-3 h-3" /> Assinatura (R$ 0)
-                                    </span>
-                                  );
-                                }
                                 if (isCoveredBySubscription(appointment)) {
                                   return (
                                     <span className="font-bold text-green-500 flex items-center gap-1">
@@ -2674,21 +2668,7 @@ const Admin = () => {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 sm:gap-3 pt-2 sm:pt-0 border-t sm:border-0 border-border">
-                        <Badge variant="outline" className={`${statusColors[appointment.status]} text-xs`}>
-                          {statusLabels[appointment.status]}
-                        </Badge>
-
-                        {(() => {
-                          if (isCoveredBySubscription(appointment)) {
-                            return <span className="font-bold text-green-500 text-sm sm:text-base">Incluso</span>;
-                          }
-                          const total2 = getServicesTotal(appointment.services, appointment.notes, !!(appointment?.used_referral_redemption_id || appointment?.used_store_redemption_id), appointment.appointment_time, appointment.appointment_date, extraFeeConfig);
-                          return (
-                            <span className="font-bold text-primary text-sm sm:text-base">R$ {total2.toFixed(2)}</span>
-                          );
-                        })()}
-
+                      <div className="flex items-center gap-2 pt-3 border-t border-border">
                           <Select
                             value={appointment.status}
                             onValueChange={(value) => {
@@ -2699,7 +2679,7 @@ const Admin = () => {
                               updateAppointmentStatus(appointment.id, value);
                             }}
                           >
-                            <SelectTrigger className="w-[110px] sm:w-32 h-7 sm:h-8 bg-card/60 text-xs sm:text-sm">
+                            <SelectTrigger aria-label="Status" className={cn("min-w-0 flex-1 sm:flex-none sm:w-36 h-9 px-2.5 rounded-xl text-xs font-medium", statusColors[appointment.status])}>
                               <SelectValue placeholder="Status" />
                             </SelectTrigger>
                             <SelectContent>
@@ -2712,7 +2692,7 @@ const Admin = () => {
                           </Select>
 
                           {appointment.payment_method === 'subscription' ? (
-                            <span className="inline-flex items-center h-7 sm:h-8 px-3 rounded-md text-xs sm:text-sm font-medium bg-green-500/20 text-green-700 dark:text-green-400 border border-green-500/30">
+                            <span className="inline-flex items-center justify-center min-w-0 flex-1 sm:flex-none sm:w-36 h-9 px-2.5 rounded-xl text-xs font-medium bg-green-500/20 text-green-700 dark:text-green-400 border border-green-500/30">
                               ✓ Pago
                             </span>
                           ) : (
@@ -2720,8 +2700,8 @@ const Admin = () => {
                               value={appointment.payment_status}
                               onValueChange={(value) => updatePaymentStatus(appointment.id, value)}
                             >
-                              <SelectTrigger className={cn(
-                                "w-[120px] sm:w-32 h-7 sm:h-8 text-xs sm:text-sm font-medium",
+                              <SelectTrigger aria-label="Pagamento" className={cn(
+                                "min-w-0 flex-1 sm:flex-none sm:w-36 h-9 px-2.5 rounded-xl text-xs font-medium",
                                 appointment.payment_status === 'pending' && "bg-yellow-500/20 text-yellow-700 dark:text-yellow-400 border-yellow-500/30",
                                 (appointment.payment_status === 'paid_pix' || appointment.payment_status === 'paid_cash' || appointment.payment_status === 'paid_card' || appointment.payment_status === 'paid_reception' || appointment.payment_status === 'paid') && "bg-green-500/20 text-green-700 dark:text-green-400 border-green-500/30",
                                 appointment.payment_status === 'refunded' && "bg-red-500/20 text-red-700 dark:text-red-400 border-red-500/30"
@@ -2740,6 +2720,8 @@ const Admin = () => {
                           )}
 
                           <WhatsAppButton
+                            size="icon"
+                            className="h-9 w-9 shrink-0 rounded-xl"
                             phone={getClientDisplayInfo(appointment).phone !== "Sem telefone" ? getClientDisplayInfo(appointment).phone : ""}
                             message={getAppointmentConfirmationMessage(appointment)}
                             disabled={getClientDisplayInfo(appointment).phone === "Sem telefone"}
@@ -2750,7 +2732,7 @@ const Admin = () => {
                               <Button 
                                 size="sm" 
                                 variant="outline"
-                                className="border-destructive/50 text-destructive hover:bg-destructive/10 h-7 sm:h-8 px-2"
+                                className="border-destructive/50 text-destructive hover:bg-destructive/10 h-9 w-9 p-0 shrink-0 rounded-xl"
                               >
                                 <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                               </Button>
