@@ -45,18 +45,20 @@ export const SubscriptionUsageDialog = ({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md max-h-[80vh] overflow-y-auto">
+      <DialogContent className="w-[calc(100%-3rem)] max-w-sm max-h-[70vh] overflow-y-auto rounded-3xl sm:rounded-3xl p-5">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Eye className="w-5 h-5 text-primary" />
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <Eye className="w-4 h-4 text-primary" />
             Usos registrados
           </DialogTitle>
-          <DialogDescription>
-            {clientName} • Ciclo: {cycleLabel}
+          <DialogDescription className="text-left text-xs">
+            {clientName}
+            <br />
+            Ciclo: {cycleLabel}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-5">
+        <div className="space-y-4">
           {benefits.map((benefit) => {
             const uses = sorted.filter((a) => getAppointmentServiceIds(a).includes(benefit.service_id));
             return (
@@ -71,18 +73,18 @@ export const SubscriptionUsageDialog = ({
                   <p className="text-xs text-muted-foreground">Nenhum uso neste ciclo.</p>
                 )}
                 {uses.map((use, index) => (
-                  <div key={use.id} className="flex items-center justify-between gap-2 p-3 rounded-lg border border-border">
+                  <div key={use.id} className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-border">
                     <div>
-                      <p className="text-sm font-medium">
-                        {index + 1}º uso: {format(parseISO(use.appointment_date), "dd/MM/yyyy")}
+                      <p className="text-xs font-medium">
+                        {index + 1}º uso: {format(parseISO(use.appointment_date), "dd/MM/yy")}
                         {!isManualUse(use) && ` às ${use.appointment_time.slice(0, 5)}`}
                       </p>
-                      <p className="text-xs text-muted-foreground">
-                        {isManualUse(use) ? "Registrado no Admin" : "Agendamento feito"} em{" "}
-                        {format(new Date(use.created_at), "dd/MM 'às' HH:mm")}
+                      <p className="text-[11px] text-muted-foreground">
+                        {isManualUse(use) ? "Pelo Admin" : "Agendado"} em{" "}
+                        {format(new Date(use.created_at), "dd/MM, HH:mm")}
                       </p>
                     </div>
-                    <Badge variant="outline" className="shrink-0">
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
                       {STATUS_LABELS[use.status] ?? use.status}
                     </Badge>
                   </div>
